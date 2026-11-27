@@ -1,0 +1,24 @@
+{
+  "expo": {
+    "name": "NightCab",
+    "slug": "nightcab-android",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.nightcab.driver",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow NightCab to access your location to show the trip on the map."
+        }
+      ]
+    ]
+  }
+}
