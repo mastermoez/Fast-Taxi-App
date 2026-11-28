@@ -29,10 +29,6 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          accept-android-sdk-licenses: true
 
       - name: Generate Android project
         run: npx expo prebuild --platform android --non-interactive
