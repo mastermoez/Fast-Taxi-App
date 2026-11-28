@@ -1,27 +1,64 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  SafeAreaView, ScrollView, View, Text, TextInput, Pressable,
+  SafeAreaView, ScrollView, View, Text, TextInput, Pressable, Switch, Image,
   StyleSheet, StatusBar, Alert, KeyboardAvoidingView, Platform
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
-import MapView, { Marker, Polyline } from "react-native-maps";
+import * as Notifications from "expo-notifications";
+import { WebView } from "react-native-webview";
+import { supabase } from "./supabase";
 
 const STORE_KEY = "nightcab_v1";
 const money = (n) => Math.max(0, Math.round(Number(n) || 0)).toLocaleString("en-US");
+
+const getTimeSurcharge = (date) => {
+  const hour = date.getHours();
+  if (hour >= 4 && hour < 5) return 3000;
+  if (hour >= 5 && hour < 6) return 2000;
+  if (hour >= 20 && hour < 21) return 1000;
+  if (hour >= 21 && hour < 22) return 3000;
+  if (hour >= 22 && hour < 24) return 4000;
+  if (hour >= 0 && hour < 4) return 4000;
+  return 0;
+};
+
+const getTimeLabel = (date) => {
+  const hour = date.getHours();
+  if (hour >= 4 && hour < 5) return "🌅 မနက် ၄:၀၀ – ၅:၀၀";
+  if (hour >= 5 && hour < 6) return "🌄 မနက် ၅:၀၀ – ၆:၀၀";
+  if (hour >= 20 && hour < 21) return "🌙 ည ၈:၀၀ – ၉:၀၀";
+  if (hour >= 21 && hour < 22) return "🌙 ည ၉:၀၀ – ၁၀:၀၀";
+  if (hour >= 22 && hour < 23) return "🌙 ည ၁၀:၀၀ – ၁၁:၀၀";
+  if (hour >= 23 || hour < 4) return "🌃 ည ၁၁:၀၀ – မနက် ၄:၀၀";
+  return "☀️ အပိုကြေးမရှိသောအချိန်";
+};
+
+
+const distanceBetweenKm = (a, b) => {
+  const rad = x => x * Math.PI / 180;
+  const dLat = rad(b.latitude - a.latitude);
+  const dLon = rad(b.longitude - a.longitude);
+  const h = Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) *
+    Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+};
+
 const initialTrip = {
-  driver: "Driver", carNumber: "7J / 2291",
+  driver: "ယာဉ်မောင်း", carNumber: "7J / 2291",
   pickup: "Yangon, Myanmar", destination: "Yangon, Myanmar",
   startTime: new Date().toLocaleString(), endTime: "",
   distanceKm: "11.69", baseFare: "5000", ratePerKm: "1000",
   speed: "--", total: 16690, status: "Completed"
 };
 
-function Field({ label, value, onChangeText, keyboardType = "default", placeholder }) {
+function Field({ label, value, onChangeText, keyboardType = "default", placeholder, secureTextEntry = false, autoCapitalize = "sentences" }) {
   return <View style={s.fieldWrap}>
     <Text style={s.fieldLabel}>{label}</Text>
     <TextInput value={value} onChangeText={onChangeText} keyboardType={keyboardType}
       placeholder={placeholder} placeholderTextColor="#68758B"
+      secureTextEntry={secureTextEntry} autoCapitalize={autoCapitalize}
       style={s.input} />
   </View>;
 }
@@ -36,22 +73,117 @@ function Section({ title, children }) {
 
 export default function App() {
   const [loggedIn, setLoggedIn] = useState(false);
+  const [userRole, setUserRole] = useState("driver");
   const [driver, setDriver] = useState("");
   const [password, setPassword] = useState("");
-  const [driverName, setDriverName] = useState("Pyae Phyo");
-  const [carNumber, setCarNumber] = useState("7J / 2291");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [notifyNewRide, setNotifyNewRide] = useState(true);
+  const [notifyPayment, setNotifyPayment] = useState(true);
+  const [notifyAnnouncement, setNotifyAnnouncement] = useState(true);
+  const [notifySound, setNotifySound] = useState(true);
+  const [notifyVibration, setNotifyVibration] = useState(true);
+  const [supportCategory, setSupportCategory] = useState("အထွေထွေ အကူအညီ");
+  const [supportMessage, setSupportMessage] = useState("");
+  const [supportSending, setSupportSending] = useState(false);
+  const [mySupportRequests, setMySupportRequests] = useState([]);
+  const [mySupportLoading, setMySupportLoading] = useState(false);
+
+  const [adminSupportRequests, setAdminSupportRequests] = useState([]);
+  const [adminSupportLoading, setAdminSupportLoading] = useState(false);
+  const [adminReplyDrafts, setAdminReplyDrafts] = useState({});
+
+  const [driverGroupName, setDriverGroupName] = useState("");
+  const [driverGroupDescription, setDriverGroupDescription] = useState("");
+  const [driverGroups, setDriverGroups] = useState([]);
+  const [groupDrivers, setGroupDrivers] = useState([]);
+  const [groupMembers, setGroupMembers] = useState([]);
+  const [selectedGroupId, setSelectedGroupId] = useState("");
+  const [editGroupName, setEditGroupName] = useState("");
+  const [editGroupDescription, setEditGroupDescription] = useState("");
+  const [driverGroupsLoading, setDriverGroupsLoading] = useState(false);
+
+
+  const [authMode, setAuthMode] = useState("login");
+  const [driverName, setDriverName] = useState("ယာဉ်မောင်း");
+  const [carNumber, setCarNumber] = useState("");
+  const [profilePhone, setProfilePhone] = useState("");
+  const [profileNrc, setProfileNrc] = useState("");
+  const [profileAddress, setProfileAddress] = useState("");
+  const [carType, setCarType] = useState("");
+  const [carModel, setCarModel] = useState("");
+  const [carColor, setCarColor] = useState("");
+  const [licenseNumber, setLicenseNumber] = useState("");
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState("");
+  const [odoStart, setOdoStart] = useState(0);
   const [screen, setScreen] = useState("home");
+  const [moreMenuVisible, setMoreMenuVisible] = useState(false);
   const [history, setHistory] = useState([]);
-  const [distance, setDistance] = useState("11.69");
+  const [distance, setDistance] = useState("0");
   const [baseFare, setBaseFare] = useState("5000");
   const [rate, setRate] = useState("1000");
-  const [pickup, setPickup] = useState("Current location");
+  const [minBaseFare, setMinBaseFare] = useState("0");
+  const [maxBaseFare, setMaxBaseFare] = useState("50000");
+  const [minRate, setMinRate] = useState("0");
+  const [maxRate, setMaxRate] = useState("10000");
+  const [pickup, setPickup] = useState("လက်ရှိတည်နေရာ");
   const [destination, setDestination] = useState("");
   const [coords, setCoords] = useState(null);
   const [route, setRoute] = useState([]);
-  const [gpsStatus, setGpsStatus] = useState("GPS not started");
+  const [gpsStatus, setGpsStatus] = useState("GPS မစတင်ရသေးပါ");
   const [activeTrip, setActiveTrip] = useState(false);
   const [tripStarted, setTripStarted] = useState("");
+  const lastGpsPoint = useRef(null);
+  useEffect(() => {
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem("fast_taxi_notification_settings");
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        if (typeof saved.notifyNewRide === "boolean") setNotifyNewRide(saved.notifyNewRide);
+        if (typeof saved.notifyPayment === "boolean") setNotifyPayment(saved.notifyPayment);
+        if (typeof saved.notifyAnnouncement === "boolean") setNotifyAnnouncement(saved.notifyAnnouncement);
+        if (typeof saved.notifySound === "boolean") setNotifySound(saved.notifySound);
+        if (typeof saved.notifyVibration === "boolean") setNotifyVibration(saved.notifyVibration);
+      } catch (e) {
+        console.log("Notification settings load:", e.message);
+      }
+    })();
+  }, []);
+
+  async function saveNotificationSettings() {
+    try {
+      if (Platform.OS === "android") {
+        await Notifications.setNotificationChannelAsync("default", {
+          name: "Fast Taxi",
+          importance: Notifications.AndroidImportance.MAX,
+          vibrationPattern: notifyVibration ? [0, 250, 250, 250] : [],
+          sound: notifySound ? "default" : null,
+        });
+      }
+
+      const permission = await Notifications.getPermissionsAsync();
+      let status = permission.status;
+
+      if (status !== "granted") {
+        const requested = await Notifications.requestPermissionsAsync();
+        status = requested.status;
+      }
+
+      await AsyncStorage.setItem("fast_taxi_notification_settings", JSON.stringify({
+        notifyNewRide, notifyPayment, notifyAnnouncement, notifySound, notifyVibration
+      }));
+
+      if (status === "granted") {
+        Alert.alert("သိမ်းပြီးပါပြီ", "အသိပေးချက် ဆက်တင်များ သိမ်းပြီးပါပြီ။ Notification ခွင့်ပြုချက် ရရှိထားပါသည်။");
+      } else {
+        Alert.alert("ဆက်တင် သိမ်းပြီးပါပြီ", "အသိပေးချက် ဆက်တင်များ သိမ်းပြီးပါပြီ။ ဖုန်း Settings ထဲတွင် Fast Taxi Notification ကို ခွင့်ပြုပေးပါ။");
+      }
+    } catch (e) {
+      Alert.alert("သိမ်းမရပါ", e.message || "အမှားတစ်ခု ဖြစ်ပွားပါသည်။");
+    }
+  }
+
 
   useEffect(() => {
     (async () => {
@@ -60,36 +192,322 @@ export default function App() {
         if (raw) {
           const saved = JSON.parse(raw);
           setHistory(saved.history || []);
-          setDriverName(saved.driverName || "Pyae Phyo");
-          setCarNumber(saved.carNumber || "7J / 2291");
+          setDriverName(saved.driverName || "ယာဉ်မောင်း");
+          setCarNumber(saved.carNumber && !["7J / 2291", "7J/2291"].includes(saved.carNumber.trim()) ? saved.carNumber : "");
         }
       } catch {}
     })();
   }, []);
 
   useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (error) throw error;
+        const user = data.session?.user;
+        if (!user || !alive) return;
+
+        const { data: profile } = await supabase
+          .from("driver_profiles")
+          .select("car_number, role, custom_base_fare, custom_rate_per_km, driver_name, phone, nrc_number, address, car_type, car_model, car_color, license_number, profile_photo_url")
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+        if (!alive) return;
+        setDriver(user.email || "");
+        setUserRole(profile?.role || "driver");
+        setDriverName(profile?.driver_name || user.user_metadata?.driver_name || "ယာဉ်မောင်း");
+        setCarNumber(profile?.car_number || user.user_metadata?.car_number || "");
+        setProfilePhone(profile?.phone || "");
+        setProfileNrc(profile?.nrc_number || "");
+        setProfileAddress(profile?.address || "");
+        setCarType(profile?.car_type || "");
+        setCarModel(profile?.car_model || "");
+        setCarColor(profile?.car_color || "");
+        setLicenseNumber(profile?.license_number || "");
+        setProfilePhotoUrl(profile?.profile_photo_url || "");
+
+        const { data: pricing } = await supabase
+          .from("taxi_pricing")
+          .select("base_fare, rate_per_km, min_base_fare, max_base_fare, min_rate_per_km, max_rate_per_km")
+          .order("id", { ascending: true })
+          .limit(1)
+          .maybeSingle();
+
+        if (!alive) return;
+        if (pricing) {
+          setBaseFare(String(pricing.base_fare));
+          setRate(String(pricing.rate_per_km));
+          setMinBaseFare(String(pricing.min_base_fare));
+          setMaxBaseFare(String(pricing.max_base_fare));
+          setMinRate(String(pricing.min_rate_per_km));
+          setMaxRate(String(pricing.max_rate_per_km));
+        }
+        if (profile?.custom_base_fare != null) setBaseFare(String(profile.custom_base_fare));
+        if (profile?.custom_rate_per_km != null) setRate(String(profile.custom_rate_per_km));
+        setLoggedIn(true);
+        setScreen("home");
+      } catch (e) {
+        console.log("Session restore:", e.message);
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
     AsyncStorage.setItem(STORE_KEY, JSON.stringify({ history, driverName, carNumber })).catch(() => {});
   }, [history, driverName, carNumber]);
 
+
+  useEffect(() => {
+    if (!activeTrip) return;
+
+    let subscription = null;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const enabled = await Location.hasServicesEnabledAsync();
+        if (!enabled) {
+          setGpsStatus("GPS ပိတ်ထားသည်");
+          Alert.alert("GPS ပိတ်ထားသည်", "ဖုန်း Settings မှ Location ကို ဖွင့်ပေးပါ။");
+          setActiveTrip(false);
+          return;
+        }
+
+        const permission = await Location.requestForegroundPermissionsAsync();
+        if (permission.status !== "granted") {
+          setGpsStatus("Location permission denied");
+          Alert.alert("ခွင့်ပြုချက်လိုအပ်သည်", "Location permission ကို Allow လုပ်ပေးပါ။");
+          setActiveTrip(false);
+          return;
+        }
+
+        if (cancelled) return;
+
+        setGpsStatus("GPS ခြေရာခံနေသည်...");
+        subscription = await Location.watchPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+          timeInterval: 3000,
+          distanceInterval: 5
+        }, pos => {
+          if (cancelled) return;
+          if (pos.coords.accuracy != null && pos.coords.accuracy > 50) return;
+
+          const point = {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude
+          };
+          const previous = lastGpsPoint.current;
+
+          setCoords(point);
+          setRoute(old => [...old, point]);
+
+          if (!previous) {
+            lastGpsPoint.current = point;
+            setPickup(`${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`);
+          } else {
+            const segment = distanceBetweenKm(previous, point);
+            lastGpsPoint.current = point;
+
+            if (segment > 0 && segment <= 0.5) {
+              setDistance(old => ((Number(old) || 0) + segment).toFixed(2));
+            }
+          }
+
+          setGpsStatus("GPS ချိတ်ဆက်ထားသည်");
+        });
+      } catch (error) {
+        if (!cancelled) {
+          setGpsStatus("GPS ခြေရာခံမှု အမှား");
+          Alert.alert("GPS အမှား", String(error?.message || error));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (subscription) subscription.remove();
+    };
+  }, [activeTrip]);
+
+  const fareTime = tripStarted ? new Date(tripStarted) : new Date();
+  const timeSurcharge = getTimeSurcharge(fareTime);
+  const timeLabel = getTimeLabel(fareTime);
+
   const total = useMemo(() =>
-    Math.max(0, Math.round((Number(baseFare) || 0) + (Number(distance) || 0) * (Number(rate) || 0))),
-    [baseFare, distance, rate]);
+    Math.max(0, Math.round((Number(baseFare) || 0) + (Number(distance) || 0) * (Number(rate) || 0) + timeSurcharge)),
+    [baseFare, distance, rate, timeSurcharge]);
+
+
+  const mapHtml = `<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+html,body,#map{height:100%;width:100%;margin:0;background:#111827}
+.leaflet-container{background:#111827}
+.map-controls{position:absolute;z-index:1000;top:10px;left:50%;transform:translateX(-50%);display:flex;gap:5px;background:#101827;padding:6px;border-radius:10px;box-shadow:0 2px 8px #0008}
+.map-controls button{border:0;border-radius:7px;padding:9px 11px;background:#273449;color:white;font-weight:bold;font-size:12px}
+.map-controls button.active{background:#e33b43;color:white}
+.car-icon{font-size:30px;text-shadow:0 1px 4px #000;line-height:36px;text-align:center}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="map-controls">
+<button id="normal" class="active" onclick="setMapType('normal')">NORMAL</button>
+<button id="satellite" onclick="setMapType('satellite')">SATELLITE</button>
+<button id="traffic" onclick="setMapType('traffic')">TRAFFIC</button>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const points = ${JSON.stringify(route.map(p => [p.latitude, p.longitude]))};
+const current = ${JSON.stringify(coords ? [coords.latitude, coords.longitude] : null)};
+const pickupText = ${JSON.stringify(pickup)};
+const destinationText = ${JSON.stringify(destination)};
+const tomtomApiKey = ${JSON.stringify(process.env.EXPO_PUBLIC_TOMTOM_API_KEY || "")};
+const center = current || [16.8661, 96.1951];
+const map = L.map('map').setView(center, 15);
+
+const normalLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; OpenStreetMap contributors'
+});
+const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 19,
+  attribution: 'Tiles &copy; Esri'
+});
+let trafficLayer = null;
+normalLayer.addTo(map);
+
+function setMapType(type) {
+  [normalLayer, satelliteLayer].forEach(layer => {
+    if (map.hasLayer(layer)) map.removeLayer(layer);
+  });
+  if (trafficLayer && map.hasLayer(trafficLayer)) map.removeLayer(trafficLayer);
+
+  if (type === 'satellite') {
+    satelliteLayer.addTo(map);
+  } else if (type === 'traffic') {
+    normalLayer.addTo(map);
+    if (!tomtomApiKey) {
+      alert('TomTom API Key မတွေ့ပါ။ Build Environment ကို စစ်ဆေးပါ။');
+    } else {
+      trafficLayer = L.tileLayer(
+        'https://api.tomtom.com/maps/orbis/traffic/flow/raster/tile/{z}/{x}/{y}?apiVersion=2&style=light&key=' + encodeURIComponent(tomtomApiKey),
+        {
+          maxZoom: 22,
+          opacity: 0.9,
+          attribution: 'Traffic data © TomTom'
+        }
+      );
+      trafficLayer.addTo(map);
+    }
+  } else {
+    normalLayer.addTo(map);
+  }
+
+  document.querySelectorAll('.map-controls button').forEach(button => button.classList.remove('active'));
+  document.getElementById(type).classList.add('active');
+}
+
+if (points.length > 0) {
+  L.polyline(points, {color:'#27D5AA', weight:5}).addTo(map);
+}
+if (current) {
+  const carIcon = L.divIcon({
+    className: 'car-icon',
+    html: '🚕',
+    iconSize: [38, 38],
+    iconAnchor: [19, 19]
+  });
+  L.marker(current, {icon: carIcon}).addTo(map).bindPopup('Fast Taxi - လက်ရှိ GPS');
+}
+
+async function findPlace(query) {
+  if (!query || query === 'Current location') return null;
+
+  const match = query.trim().match(/^(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)$/);
+  if (match) return [Number(match[1]), Number(match[2])];
+
+  try {
+    const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=' + encodeURIComponent(query);
+    const response = await fetch(url);
+    const results = await response.json();
+    if (results.length) return [Number(results[0].lat), Number(results[0].lon)];
+  } catch (error) {
+    console.log('Place search failed');
+  }
+  return null;
+}
+
+async function addTripPins() {
+  const pickupPoint = await findPlace(pickupText);
+  const dropPoint = await findPlace(destinationText);
+  const tripPoints = [];
+
+  if (pickupPoint) {
+    L.marker(pickupPoint).addTo(map).bindPopup('PICKUP / START');
+    tripPoints.push(pickupPoint);
+  }
+
+  if (dropPoint) {
+    L.marker(dropPoint).addTo(map).bindPopup('DROP-OFF / DESTINATION');
+    tripPoints.push(dropPoint);
+  }
+
+  if (tripPoints.length === 2) {
+    L.polyline(tripPoints, {color:'#FFB547', weight:4, dashArray:'8, 8'}).addTo(map);
+    map.fitBounds(L.latLngBounds(tripPoints), {padding:[35,35]});
+  } else if (tripPoints.length === 1) {
+    map.setView(tripPoints[0], 15);
+  }
+}
+
+addTripPins();
+</script>
+</body>
+</html>`;
 
   async function startGPS() {
     try {
-      const permission = await Location.requestForegroundPermissionsAsync();
-      if (permission.status !== "granted") {
-        Alert.alert("Location permission", "GPS အသုံးပြုရန် Location permission ခွင့်ပြုပေးပါ။");
+      setGpsStatus("Checking GPS...");
+      const enabled = await Location.hasServicesEnabledAsync();
+
+      if (!enabled) {
+        setGpsStatus("GPS ပိတ်ထားသည်");
+        Alert.alert("GPS ပိတ်ထားသည်", "ဖုန်း Settings မှ Location ကို ဖွင့်ပေးပါ။");
         return;
       }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      const point = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+
+      const permission = await Location.requestForegroundPermissionsAsync();
+
+      if (permission.status !== "granted") {
+        setGpsStatus("Location permission denied");
+        Alert.alert("ခွင့်ပြုချက်လိုအပ်သည်", "App Settings မှ Location permission ကို Allow လုပ်ပေးပါ။");
+        return;
+      }
+
+      setGpsStatus("Getting location...");
+      const pos = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Low
+      });
+
+      const point = {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude
+      };
+
       setCoords(point);
       setRoute(old => [...old, point]);
-      setGpsStatus("GPS connected");
+      setGpsStatus("GPS ချိတ်ဆက်ပြီးပါပြီ");
       setPickup(`${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`);
-    } catch {
-      Alert.alert("GPS error", "တည်နေရာရယူ၍မရပါ။ GPS ဖွင့်ထားကြောင်း စစ်ဆေးပါ။");
+    } catch (error) {
+      setGpsStatus("GPS အမှား");
+      Alert.alert("GPS အမှား", String(error?.message || error));
     }
   }
 
@@ -99,61 +517,726 @@ export default function App() {
       const point = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
       setCoords(point);
       setRoute(old => [...old, point]);
-      setGpsStatus("GPS updated");
+      setGpsStatus("GPS အသစ်ပြင်ဆင်ပြီးပါပြီ");
     } catch {
-      Alert.alert("GPS error", "GPS တည်နေရာကို update မလုပ်နိုင်ပါ။");
+      Alert.alert("GPS အမှား", "GPS တည်နေရာကို update မလုပ်နိုင်ပါ။");
     }
   }
 
   function beginTrip() {
     setRoute([]);
+    setDistance("0");
+    lastGpsPoint.current = null;
     setActiveTrip(true);
-    setTripStarted(new Date().toLocaleString());
-    setGpsStatus("Trip started · GPS pending");
-    startGPS();
+    setTripStarted(new Date().toISOString());
+    setGpsStatus("ခရီးစတင်ပြီး · GPS စောင့်နေသည်");
   }
 
-  function finishTrip() {
+  async function finishTrip() {
+    const tripEndDate = new Date();
+    const tripStartDate = tripStarted ? new Date(tripStarted) : tripEndDate;
     const record = {
       id: String(Date.now()), driver: driverName, carNumber,
-      pickup, destination: destination || "Destination not set",
-      startTime: tripStarted || new Date().toLocaleString(),
-      endTime: new Date().toLocaleString(),
-      distanceKm: Number(distance) || 0, baseFare: Number(baseFare) || 0,
-      ratePerKm: Number(rate) || 0, total, route, status: "Completed"
+      pickup, destination: destination || "ခရီးဆုံးနေရာ မသတ်မှတ်ရသေးပါ",
+      startTime: tripStartDate.toLocaleString(),
+      endTime: tripEndDate.toLocaleString(),
+      startTimeISO: tripStartDate.toISOString(),
+      endTimeISO: tripEndDate.toISOString(),
+      distanceKm: Number(distance) || 0, baseFare: Number(baseFare) || 0, timeSurcharge,
+      ratePerKm: Number(rate) || 0, total, route, status: "Completed", syncStatus: "pending"
     };
+
+    // Save locally first so trip history is not lost
     setHistory(old => [record, ...old]);
     setActiveTrip(false);
-    setGpsStatus("Trip saved");
-    Alert.alert("Trip saved", `စုစုပေါင်း ${money(total)} MMK`);
+    setGpsStatus("ခရီးစဉ် သိမ်းပြီးပါပြီ");
+
+    try {
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError) throw userError;
+      const user = userData?.user;
+      if (!user) throw new Error("အကောင့်ဝင်ထားမှု မတွေ့ပါ");
+
+      const { error } = await supabase.from("driver_trips").insert({
+        user_id: user.id,
+        client_trip_id: record.id,
+        driver_name: driverName,
+        car_number: carNumber,
+        start_time: record.startTimeISO,
+        end_time: record.endTimeISO,
+        pickup: pickup,
+        destination: record.destination,
+        distance_km: record.distanceKm,
+        fare_kyat: total,
+        route: route
+      });
+      if (error) throw error;
+      setHistory(old => old.map(t => t.id === record.id ? { ...t, syncStatus: "synced" } : t));
+
+      Alert.alert("ခရီးစဉ် သိမ်းပြီးပါပြီ", `စုစုပေါင်း ${money(total)} ကျပ်\nအွန်လိုင်းမှာပါ သိမ်းပြီးပါပြီ။`);
+    } catch (error) {
+      Alert.alert(
+        "ဖုန်းထဲတွင် ခရီးစဉ် သိမ်းပြီးပါပြီ",
+        `စုစုပေါင်း ${money(total)} ကျပ်\nအွန်လိုင်းမှာ မသိမ်းနိုင်ပါ။ ဖုန်းထဲမှာတော့ သိမ်းထားပါတယ်။\n${error?.message || ""}`
+      );
+    }
   }
 
-  function login() {
-    if (!driver.trim() || !password.trim()) {
-      Alert.alert("Login", "Driver ID နှင့် Password ဖြည့်ပါ။");
+
+  async function syncPendingTrips() {
+    const pending = history.filter(t => t.syncStatus === "pending");
+    if (pending.length === 0) {
+      Alert.alert("အသစ်တင်ရန် မရှိပါ", "Online မတင်ရသေးသော ခရီးစဉ် မရှိပါ။");
       return;
     }
-    // Demo login only. Replace with a secure backend authentication service before production.
-    setDriverName(driver.trim());
-    setLoggedIn(true);
-    setScreen("home");
+
+    try {
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError) throw userError;
+      const user = userData?.user;
+      if (!user) throw new Error("အကောင့်ဝင်ထားမှု မတွေ့ပါ");
+
+      const syncedIds = [];
+      const failedIds = [];
+
+      for (const t of pending) {
+        try {
+          const { data: existing, error: checkError } = await supabase
+            .from("driver_trips")
+            .select("id")
+            .eq("client_trip_id", String(t.id))
+            .eq("user_id", user.id)
+            .maybeSingle();
+
+          if (checkError) throw checkError;
+
+          if (!existing) {
+            const { error } = await supabase.from("driver_trips").insert({
+              user_id: user.id,
+              client_trip_id: String(t.id),
+              driver_name: t.driver || driverName,
+              car_number: t.carNumber || carNumber,
+              start_time: t.startTimeISO || new Date(t.startTime).toISOString(),
+              end_time: t.endTimeISO || new Date(t.endTime).toISOString(),
+              pickup: t.pickup || "",
+              destination: t.destination || "",
+              distance_km: Number(t.distanceKm) || 0,
+              fare_kyat: Number(t.total) || 0,
+              route: Array.isArray(t.route) ? t.route : []
+            });
+            if (error) throw error;
+          }
+
+          syncedIds.push(String(t.id));
+        } catch (e) {
+          failedIds.push(String(t.id));
+        }
+      }
+
+      setHistory(old => old.map(t =>
+        syncedIds.includes(String(t.id)) ? { ...t, syncStatus: "synced" } : t
+      ));
+
+      Alert.alert(
+        "Online Sync ပြီးပါပြီ",
+        `အောင်မြင်: ${syncedIds.length} ခု\nမအောင်မြင်: ${failedIds.length} ခု`
+      );
+    } catch (error) {
+      Alert.alert("Sync မအောင်မြင်ပါ", error?.message || "အမှားတစ်ခု ဖြစ်နေပါသည်။");
+    }
+  }
+
+  async function savePricing() {
+    const values = {
+      base_fare: Number(baseFare),
+      rate_per_km: Number(rate),
+      min_base_fare: Number(minBaseFare),
+      max_base_fare: Number(maxBaseFare),
+      min_rate_per_km: Number(minRate),
+      max_rate_per_km: Number(maxRate)
+    };
+
+    if (Object.values(values).some(v => !Number.isFinite(v) || v < 0)) {
+      Alert.alert("အချက်အလက်မှားနေပါသည်", "နှုန်းထားအားလုံးကို မှန်ကန်သော ဂဏန်းများ ဖြည့်ပါ။");
+      return;
+    }
+    if (values.min_base_fare > values.base_fare || values.base_fare > values.max_base_fare ||
+        values.min_rate_per_km > values.rate_per_km || values.rate_per_km > values.max_rate_per_km) {
+      Alert.alert("နှုန်းထားစစ်ဆေးပါ", "မူလနှုန်းထားသည် အနည်းဆုံးနှင့် အများဆုံး ကန့်သတ်ချက်အတွင်း ရှိရပါမည်။");
+      return;
+    }
+
+    try {
+      const { data: row, error: readError } = await supabase
+        .from("taxi_pricing")
+        .select("id")
+        .order("id", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!row) throw new Error("Pricing အချက်အလက် မတွေ့ပါ။");
+
+      const { error } = await supabase
+        .from("taxi_pricing")
+        .update({ ...values, updated_at: new Date().toISOString() })
+        .eq("id", row.id);
+      if (error) throw error;
+
+      Alert.alert("သိမ်းပြီးပါပြီ", "ယာဉ်မောင်းခနှုန်းထားများ ပြင်ဆင်ပြီးပါပြီ။");
+    } catch (error) {
+      Alert.alert("သိမ်းမရပါ", error.message || "အမှားတစ်ခု ဖြစ်ပွားပါသည်။");
+    }
+  }
+
+  async function saveDriverPricing() {
+    const values = {
+      custom_base_fare: Number(baseFare),
+      custom_rate_per_km: Number(rate)
+    };
+
+    if (Object.values(values).some(v => !Number.isFinite(v) || v < 0)) {
+      Alert.alert("အချက်အလက်မှားနေပါသည်", "နှုန်းထားကို မှန်ကန်သော ဂဏန်းဖြည့်ပါ။");
+      return;
+    }
+
+    if (
+      values.custom_base_fare < Number(minBaseFare) ||
+      values.custom_base_fare > Number(maxBaseFare) ||
+      values.custom_rate_per_km < Number(minRate) ||
+      values.custom_rate_per_km > Number(maxRate)
+    ) {
+      Alert.alert("နှုန်းထားကန့်သတ်ချက်", "Admin သတ်မှတ်ထားသော အနည်းဆုံးနှင့် အများဆုံးနှုန်းအတွင်း ဖြည့်ပါ။");
+      return;
+    }
+
+    try {
+      const { data, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+      const user = data?.user;
+      if (!user) throw new Error("အကောင့်ဝင်ထားမှု မတွေ့ပါ။");
+
+      const { data: profile, error: readError } = await supabase
+        .from("driver_profiles")
+        .select("user_id")
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (readError) throw readError;
+
+      let result;
+      if (profile) {
+        result = await supabase
+          .from("driver_profiles")
+          .update(values)
+          .eq("user_id", user.id);
+      } else {
+        result = await supabase
+          .from("driver_profiles")
+          .insert({ user_id: user.id, ...values });
+      }
+
+      if (result.error) throw result.error;
+      Alert.alert("သိမ်းပြီးပါပြီ", "သင့်ကိုယ်ပိုင် ယာဉ်မောင်းခနှုန်းထားများ သိမ်းပြီးပါပြီ။");
+    } catch (error) {
+      Alert.alert("သိမ်းမရပါ", error.message || "အမှားတစ်ခု ဖြစ်ပွားပါသည်။");
+    }
+  }
+
+  async function changePassword() {
+    if (!newPassword.trim() || !confirmNewPassword.trim()) {
+      Alert.alert("Password", "Password အသစ်နှစ်နေရာလုံး ဖြည့်ပါ။");
+      return;
+    }
+    if (newPassword.length < 6) {
+      Alert.alert("Password", "Password အနည်းဆုံး ၆ လုံး ရှိရပါမယ်။");
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      Alert.alert("Password မတူပါ", "Password အသစ်နှစ်ခု တူညီအောင် ဖြည့်ပါ။");
+      return;
+    }
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) throw error;
+      setNewPassword("");
+      setConfirmNewPassword("");
+      Alert.alert("အောင်မြင်ပါပြီ", "Password အသစ် ပြောင်းပြီးပါပြီ။");
+    } catch (error) {
+      Alert.alert("Password ပြောင်းမရပါ", error.message || "အမှားတစ်ခု ဖြစ်ပွားပါသည်။");
+    }
+  }
+
+
+  async function submitSupportRequest() {
+    if (!supportMessage.trim()) {
+      Alert.alert("အကြောင်းအရာ လိုအပ်ပါသည်", "တိုင်ကြားချက် သို့မဟုတ် မေးမြန်းလိုသည့်အကြောင်းအရာကို ဖြည့်ပါ။");
+      return;
+    }
+    setSupportSending(true);
+    try {
+      const { data, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+      const user = data?.user;
+      if (!user) throw new Error("အကောင့်ဝင်ထားမှု မတွေ့ပါ။");
+
+      const { error } = await supabase.from("support_requests").insert({
+        driver_id: user.id,
+        driver_email: user.email || driver,
+        category: supportCategory,
+        message: supportMessage.trim()
+      });
+      if (error) throw error;
+
+      setSupportMessage("");
+      Alert.alert("ပေးပို့ပြီးပါပြီ", "သင့်တောင်းဆိုချက်ကို Admin ထံ ပေးပို့ပြီးပါပြီ။");
+    } catch (error) {
+      Alert.alert("ပေးပို့မရပါ", error.message || "အမှားတစ်ခု ဖြစ်ပွားပါသည်။");
+    } finally {
+      setSupportSending(false);
+    }
+  }
+
+  async function loadAdminSupportRequests() {
+  setAdminSupportLoading(true);
+  try {
+    const { data, error } = await supabase
+      .from("support_requests")
+      .select("id, driver_email, category, message, status, admin_reply, created_at")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    setAdminSupportRequests(data || []);
+  } catch (error) {
+    Alert.alert("Support စာရင်း ဖတ်မရပါ", error.message);
+  } finally {
+    setAdminSupportLoading(false);
+  }
+}
+
+async function updateAdminSupportStatus(requestId, newStatus) {
+  try {
+    const { error } = await supabase
+      .from("support_requests")
+      .update({ status: newStatus })
+      .eq("id", requestId);
+
+    if (error) throw error;
+
+    await loadAdminSupportRequests();
+    Alert.alert("အောင်မြင်ပါပြီ", "Support အခြေအနေ ပြောင်းပြီးပါပြီ။");
+  } catch (error) {
+    Alert.alert("Status ပြောင်းမရပါ", error.message);
+  }
+}
+
+async function sendAdminReply(requestId) {
+  const reply = (adminReplyDrafts[requestId] || "").trim();
+
+  if (!reply) {
+    Alert.alert("စာပြန်ရန်", "ပြန်စာအကြောင်းအရာ ဖြည့်ပါ။");
+    return;
+  }
+
+  try {
+    const { error } = await supabase
+      .from("support_requests")
+      .update({ admin_reply: reply })
+      .eq("id", requestId);
+
+    if (error) throw error;
+
+    setAdminReplyDrafts(prev => ({ ...prev, [requestId]: "" }));
+    await loadAdminSupportRequests();
+    Alert.alert("အောင်မြင်ပါပြီ", "ယာဉ်မောင်းထံ ပြန်စာပို့ပြီးပါပြီ။");
+  } catch (error) {
+    Alert.alert("စာပြန်မပို့နိုင်ပါ", error.message);
+  }
+}
+
+async function loadMySupportRequests() {
+  setMySupportLoading(true);
+  try {
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError) throw authError;
+    if (!authData?.user) throw new Error("အကောင့်ဝင်ထားမှု မတွေ့ပါ။");
+
+    const { data, error } = await supabase
+      .from("support_requests")
+      .select("id, category, message, status, admin_reply, created_at")
+      .eq("driver_id", authData.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    setMySupportRequests(data || []);
+  } catch (error) {
+    Alert.alert("တောင်းဆိုချက် ဖတ်မရပါ", error.message);
+  } finally {
+    setMySupportLoading(false);
+  }
+}
+
+
+async function loadDriverGroups() {
+  setDriverGroupsLoading(true);
+  try {
+    const { data, error } = await supabase
+      .from("driver_groups")
+      .select("id, name, description, created_at")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    setDriverGroups(data || []);
+  } catch (error) {
+    Alert.alert("Group စာရင်း ဖတ်မရပါ", error.message);
+  } finally {
+    setDriverGroupsLoading(false);
+  }
+}
+
+async function loadGroupDrivers() {
+  try {
+    const { data, error } = await supabase
+      .from("driver_profiles")
+      .select("user_id, driver_name, car_number, email, phone, status, nrc_number, address, car_type, car_model, car_color, license_number, profile_photo_url")
+      .order("driver_name", { ascending: true });
+
+    if (error) throw error;
+    setGroupDrivers(data || []);
+  } catch (error) {
+    Alert.alert("ယာဉ်မောင်းစာရင်း ဖတ်မရပါ", error.message);
+  }
+}
+
+async function loadGroupMembers(groupId) {
+  if (!groupId) return;
+  setSelectedGroupId(groupId);
+  try {
+    const { data, error } = await supabase
+      .from("driver_group_members")
+      .select("user_id")
+      .eq("group_id", groupId);
+
+    if (error) throw error;
+    setGroupMembers(data || []);
+  } catch (error) {
+    Alert.alert("အဖွဲ့ဝင်စာရင်း ဖတ်မရပါ", error.message);
+  }
+}
+
+async function createDriverGroup() {
+  const name = driverGroupName.trim();
+  if (!name) {
+    Alert.alert("Group အမည်လိုအပ်ပါသည်", "Group အမည် ဖြည့်ပါ။");
+    return;
+  }
+
+  try {
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError) throw authError;
+    if (!authData?.user) throw new Error("အကောင့်ဝင်ထားမှု မတွေ့ပါ။");
+
+    const { data, error } = await supabase
+      .from("driver_groups")
+      .insert({
+        name,
+        description: driverGroupDescription.trim(),
+        created_by: authData.user.id
+      })
+      .select("id")
+      .single();
+
+    if (error) throw error;
+
+    setDriverGroupName("");
+    setDriverGroupDescription("");
+    await loadDriverGroups();
+    await loadGroupMembers(data.id);
+    Alert.alert("အောင်မြင်ပါပြီ", "Driver Group အသစ် ဖန်တီးပြီးပါပြီ။");
+  } catch (error) {
+    Alert.alert("Group ဖန်တီးမရပါ", error.message);
+  }
+}
+
+async function toggleDriverGroupMember(userId) {
+  if (!selectedGroupId || !userId) {
+    Alert.alert("Group ရွေးပါ", "အရင်ဆုံး Group တစ်ခုကို ရွေးပါ။");
+    return;
+  }
+
+  const isMember = groupMembers.some((item) => item.user_id === userId);
+
+  try {
+    if (isMember) {
+      const { error } = await supabase
+        .from("driver_group_members")
+        .delete()
+        .eq("group_id", selectedGroupId)
+        .eq("user_id", userId);
+      if (error) throw error;
+    } else {
+      const { error } = await supabase
+        .from("driver_group_members")
+        .insert({ group_id: selectedGroupId, user_id: userId });
+      if (error) throw error;
+    }
+
+    await loadGroupMembers(selectedGroupId);
+  } catch (error) {
+    Alert.alert("အဖွဲ့ဝင်စာရင်း ပြင်မရပါ", error.message);
+  }
+}
+
+async function saveDriverGroup() {
+  if (!selectedGroupId) return;
+  const name = editGroupName.trim();
+
+  if (!name) {
+    Alert.alert("Group အမည်လိုအပ်ပါသည်", "Group အမည် ဖြည့်ပါ။");
+    return;
+  }
+
+  try {
+    const { error } = await supabase
+      .from("driver_groups")
+      .update({ name, description: editGroupDescription.trim() })
+      .eq("id", selectedGroupId);
+
+    if (error) throw error;
+    await loadDriverGroups();
+    Alert.alert("အောင်မြင်ပါပြီ", "Group အချက်အလက် ပြင်ဆင်ပြီးပါပြီ။");
+  } catch (error) {
+    Alert.alert("Group ပြင်မရပါ", error.message);
+  }
+}
+
+function confirmDeleteDriverGroup(groupId, groupName) {
+  Alert.alert(
+    "Group ဖျက်ရန် အတည်ပြုပါ",
+    `"${groupName}" ကို ဖျက်မှာ သေချာပါသလား။ အဖွဲ့ဝင်စာရင်းလည်း ဖျက်သွားပါမည်။`,
+    [
+      { text: "မဖျက်တော့ပါ", style: "cancel" },
+      {
+        text: "ဖျက်မည်",
+        style: "destructive",
+        onPress: async () => {
+          try {
+            const { error } = await supabase
+              .from("driver_groups")
+              .delete()
+              .eq("id", groupId);
+
+            if (error) throw error;
+
+            if (selectedGroupId === groupId) {
+              setSelectedGroupId("");
+              setGroupMembers([]);
+              setEditGroupName("");
+              setEditGroupDescription("");
+            }
+
+            await loadDriverGroups();
+            Alert.alert("အောင်မြင်ပါပြီ", "Group ကို ဖျက်ပြီးပါပြီ။");
+          } catch (error) {
+            Alert.alert("Group ဖျက်မရပါ", error.message);
+          }
+        }
+      }
+    ]
+  );
+}
+
+async function updateDriverStatus(userId, status) {
+  try {
+    const { error } = await supabase
+      .from("driver_profiles")
+      .update({ status })
+      .eq("user_id", userId);
+
+    if (error) throw error;
+
+    await loadGroupDrivers();
+    Alert.alert(
+      "အောင်မြင်ပါပြီ",
+      status === "active"
+        ? "ယာဉ်မောင်းအကောင့်ကို Active ပြောင်းပြီးပါပြီ။"
+        : "ယာဉ်မောင်းအကောင့်ကို Suspended ပြောင်းပြီးပါပြီ။"
+    );
+  } catch (error) {
+    Alert.alert("အခြေအနေ ပြောင်းမရပါ", error.message);
+  }
+}
+
+async function saveDriverProfile() {
+    try {
+      const { data, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+      const user = data?.user;
+      if (!user) throw new Error("အကောင့်ဝင်ထားမှု မတွေ့ပါ။");
+
+      const values = {
+        driver_name: driverName.trim(),
+        car_number: carNumber.trim(),
+        phone: profilePhone.trim(),
+        nrc_number: profileNrc.trim(),
+        address: profileAddress.trim(),
+        car_type: carType.trim(),
+        car_model: carModel.trim(),
+        car_color: carColor.trim(),
+        license_number: licenseNumber.trim(),
+        profile_photo_url: profilePhotoUrl.trim(),
+        email: user.email,
+        updated_at: new Date().toISOString()
+      };
+
+      if (!values.driver_name || !values.car_number) {
+        Alert.alert("အချက်အလက်လိုအပ်ပါသည်", "ယာဉ်မောင်းအမည်နှင့် ယာဉ်နံပါတ် ဖြည့်ပါ။");
+        return;
+      }
+
+      const { error } = await supabase
+        .from("driver_profiles")
+        .upsert({ user_id: user.id, ...values }, { onConflict: "user_id" });
+
+      if (error) throw error;
+
+      await AsyncStorage.setItem(STORE_KEY, JSON.stringify({ history, driverName, carNumber }));
+      Alert.alert("သိမ်းပြီးပါပြီ", "ကိုယ်ရေးအချက်အလက်များ Database ထဲ သိမ်းပြီးပါပြီ။");
+    } catch (error) {
+      Alert.alert("သိမ်းမရပါ", error.message || "အမှားတစ်ခု ဖြစ်ပွားပါသည်။");
+    }
+  }
+
+  async function login() {
+    if (!driver.trim() || !password.trim()) {
+      Alert.alert("အကောင့်ဝင်ရန်", "Email နှင့် Password ဖြည့်ပါ။");
+      return;
+    }
+
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: driver.trim(),
+        password: password
+      });
+
+      if (error) throw error;
+
+      const user = data.user;
+      const { data: profile } = await supabase
+        .from("driver_profiles")
+        .select("car_number, role, custom_base_fare, custom_rate_per_km, driver_name, phone, nrc_number, address, car_type, car_model, car_color, license_number, profile_photo_url")
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      const savedCar = profile?.car_number || user.user_metadata?.car_number || "";
+      const savedRole = profile?.role || "driver";
+      setUserRole(savedRole);
+
+      const { data: pricing, error: pricingError } = await supabase
+        .from("taxi_pricing")
+        .select("base_fare, rate_per_km, min_base_fare, max_base_fare, min_rate_per_km, max_rate_per_km")
+        .order("id", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (pricingError) throw pricingError;
+      if (pricing) {
+        setBaseFare(String(pricing.base_fare));
+        setRate(String(pricing.rate_per_km));
+        setMinBaseFare(String(pricing.min_base_fare));
+        setMaxBaseFare(String(pricing.max_base_fare));
+        setMinRate(String(pricing.min_rate_per_km));
+        setMaxRate(String(pricing.max_rate_per_km));
+      }
+      if (savedRole === "driver" && profile) {
+        if (profile.custom_base_fare !== null && profile.custom_base_fare !== undefined) {
+          setBaseFare(String(profile.custom_base_fare));
+        }
+        if (profile.custom_rate_per_km !== null && profile.custom_rate_per_km !== undefined) {
+          setRate(String(profile.custom_rate_per_km));
+        }
+      }
+
+      if (!profile && savedCar) {
+        await supabase.from("driver_profiles").upsert({
+          user_id: user.id,
+          car_number: savedCar
+        }, { onConflict: "user_id" });
+      }
+
+      setDriverName(profile?.driver_name || user.user_metadata?.driver_name || "ယာဉ်မောင်း");
+      setCarNumber(savedCar);
+      setProfilePhone(profile?.phone || "");
+      setProfileNrc(profile?.nrc_number || "");
+      setProfileAddress(profile?.address || "");
+      setCarType(profile?.car_type || "");
+      setCarModel(profile?.car_model || "");
+      setCarColor(profile?.car_color || "");
+      setLicenseNumber(profile?.license_number || "");
+      setProfilePhotoUrl(profile?.profile_photo_url || "");
+      setLoggedIn(true);
+      setScreen("home");
+    } catch (error) {
+      Alert.alert("Login မအောင်မြင်ပါ", error.message || "Email နှင့် Password ကို စစ်ဆေးပါ။");
+    }
+  }
+
+  async function register() {
+    if (!driverName.trim() || !carNumber.trim() || !driver.trim() || !password.trim()) {
+      Alert.alert("အကောင့်ဖွင့်ရန်", "ယာဉ်မောင်းအမည်၊ ယာဉ်နံပါတ်၊ အီးမေးလ်နှင့် စကားဝှက် ဖြည့်ပါ။");
+      return;
+    }
+    if (password.length < 6) {
+      Alert.alert("Password", "Password အနည်းဆုံး ၆ လုံး ရှိရပါမယ်။");
+      return;
+    }
+
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: driver.trim(),
+        password,
+        options: {
+          data: {
+            driver_name: driverName.trim(),
+            car_number: carNumber.trim()
+          }
+        }
+      });
+
+      if (error) throw error;
+
+      setAuthMode("login");
+      setPassword("");
+      Alert.alert(
+        "Register အောင်မြင်ပါပြီ",
+        "သင့် Email ထဲကို အတည်ပြုလင့်ခ် ပို့ထားပါတယ်။ Email ကို အတည်ပြုပြီးမှ Login ဝင်ပါ။"
+      );
+    } catch (error) {
+      Alert.alert("Register မအောင်မြင်ပါ", error.message || "ထပ်မံကြိုးစားပါ။");
+    }
   }
 
   if (!loggedIn) {
     return <SafeAreaView style={s.safe}>
       <StatusBar barStyle="light-content" backgroundColor="#080E19" />
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={s.loginWrap}>
-        <View style={s.brandMark}><Text style={s.brandIcon}>N</Text></View>
-        <Text style={s.brand}>NIGHTCAB</Text>
-        <Text style={s.subBrand}>DRIVER PORTAL</Text>
-        <View style={s.loginCard}>
-          <Text style={s.loginTitle}>Welcome back</Text>
-          <Text style={s.loginHint}>Sign in to manage your trips</Text>
-          <Field label="DRIVER ID / NAME" value={driver} onChangeText={setDriver} placeholder="Enter driver ID" />
-          <Field label="PASSWORD" value={password} onChangeText={setPassword} placeholder="Enter password" />
-          <Action title="SIGN IN" onPress={login} />
-          <Text style={s.demoNote}>Demo login · Any non-empty ID and password</Text>
-        </View>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{flexGrow:1,justifyContent:"center"}}>
+          <View style={s.brandMark}><Text style={s.brandIcon}>N</Text></View>
+          <Text style={s.brand}>Fast Taxi</Text>
+          <Text style={s.subBrand}>DRIVER PORTAL</Text>
+          <View style={s.loginCard}>
+            <Text style={s.loginTitle}>{authMode === "login" ? "ပြန်လည်ကြိုဆိုပါတယ်" : "ယာဉ်မောင်းအကောင့် ဖွင့်ရန်"}</Text>
+            <Text style={s.loginHint}>{authMode === "login" ? "ခရီးစဉ်များကို စီမံရန် Login ဝင်ပါ" : "ယာဉ်မောင်းအကောင့် အသစ်ဖွင့်ပါ"}</Text>
+
+            {authMode === "register" && <>
+              <Field label="ယာဉ်မောင်းအမည်" value={driverName} onChangeText={setDriverName} placeholder="Enter driver name" />
+              <Field label="ယာဉ်နံပါတ်" value={carNumber} onChangeText={setCarNumber} placeholder="Enter car number" autoCapitalize="characters" />
+            </>}
+            <Field label="အီးမေးလ်" value={driver} onChangeText={setDriver} placeholder="Enter email address" keyboardType="email-address" autoCapitalize="none" />
+            <Field label="စကားဝှက်" value={password} onChangeText={setPassword} placeholder="At least 6 characters" secureTextEntry autoCapitalize="none" />
+            <Action title={authMode === "login" ? "ဝင်ရောက်ရန်" : "အကောင့်ဖွင့်ရန်"} onPress={authMode === "login" ? login : register} />
+            <Action title={authMode === "login" ? "ယာဉ်မောင်းအသစ်လား။ အကောင့်ဖွင့်ရန်" : "Login စာမျက်နှာသို့ ပြန်သွားရန်"} secondary onPress={() => setAuthMode(authMode === "login" ? "register" : "login")} />
+            <Text style={s.demoNote}>Secure account powered by Supabase</Text>
+          </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>;
   }
@@ -161,21 +1244,63 @@ export default function App() {
   return <SafeAreaView style={s.safe}>
     <StatusBar barStyle="light-content" backgroundColor="#080E19" />
     <View style={s.topbar}>
-      <View><Text style={s.brandSmall}>NIGHTCAB</Text><Text style={s.screenTitle}>
-        {screen === "home" ? "Dashboard" : screen === "map" ? "GPS Tracking" : screen === "history" ? "Trip History" : screen === "fare" ? "Fare Calculator" : "Settings"}
+      <View><Text style={s.brandSmall}>FAST TAXI</Text><Text style={s.screenTitle}>
+        {screen === "home" ? "ပင်မစာမျက်နှာ" : screen === "map" ? "GPS တည်နေရာ" : screen === "history" ? "ခရီးစဉ်မှတ်တမ်း" : screen === "fare" ? "ယာဉ်မောင်းခ တွက်ရန်" : "ဆက်တင်များ"}
       </Text></View>
-      <View style={s.online}><View style={s.onlineDot}/><Text style={s.onlineText}>DRIVER</Text></View>
+      <View style={{flexDirection:"row", alignItems:"center", gap:12}}>
+        <View style={s.online}><View style={s.onlineDot}/><Text style={s.onlineText}>DRIVER</Text></View>
+        <Pressable
+          onPress={() => setMoreMenuVisible(v => !v)}
+          style={{paddingHorizontal:14, paddingVertical:6}}
+        >
+          <Text style={{color:"#FFFFFF", fontSize:28, fontWeight:"bold"}}>⋮</Text>
+        </Pressable>
+      </View>
     </View>
 
-    <ScrollView contentContainerStyle={s.content}>
+    {moreMenuVisible && (
+  <View style={{backgroundColor:"#111C2D", marginHorizontal:16, marginTop:8, marginBottom:4, padding:12, borderRadius:12, borderWidth:1, borderColor:"#26364D"}}>
+    <Text style={{color:"#8FA6C5", fontSize:12, fontWeight:"bold", marginBottom:8}}>FAST TAXI MENU</Text>
+    {[
+      ["ပင်မစာမျက်နှာ", "home"],
+      ["GPS တည်နေရာ", "map"],
+      ["ခရီးစဉ်မှတ်တမ်း", "history"],
+      ["ယာဉ်မောင်းခ တွက်ရန်", "fare"],
+      ["ယာဉ်မောင်းဆက်တင်များ", "settings"]
+    ].map(([label, target]) => (
+      <Pressable key={target} onPress={() => {setScreen(target); setMoreMenuVisible(false);}} style={{paddingVertical:10, borderBottomWidth:1, borderBottomColor:"#26364D"}}>
+        <Text style={{color:"#FFFFFF", fontSize:15}}>{label}</Text>
+      </Pressable>
+    ))}
+    {userRole === "admin" && (
+      <Pressable onPress={() => {setScreen("admin"); setMoreMenuVisible(false);}} style={{paddingVertical:10}}>
+        <Text style={{color:"#F5C451", fontSize:15}}>အုပ်ချုပ်သူစနစ်</Text>
+      </Pressable>
+    )}
+    {["ခရီးသည် App", "ခရီးသည်ခေါ်ယူမှု", "တိုက်ရိုက်တည်နေရာ", "စာတိုပေးပို့မှု", "ငွေစာရင်းနှင့် ငွေပေးချေမှု", "အစီရင်ခံစာ"].map(label => (
+      <Pressable key={label} onPress={() => {setMoreMenuVisible(false); Alert.alert(label, "ဤအပိုင်းကို မကြာမီ ထည့်သွင်းမည်။");}} style={{paddingVertical:10, borderBottomWidth:1, borderBottomColor:"#26364D"}}>
+        <Text style={{color:"#9FB2CC", fontSize:15}}>{label} · မကြာမီ</Text>
+      </Pressable>
+    ))}
+  </View>
+)}
+<ScrollView contentContainerStyle={s.content}>
       {screen === "home" && <>
         <View style={s.welcome}><Text style={s.welcomeSmall}>GOOD DAY,</Text><Text style={s.welcomeName}>{driverName}</Text>
           <Text style={s.welcomeCar}>Vehicle · {carNumber}</Text></View>
         <View style={s.heroCard}>
-          <Text style={s.heroLabel}>ESTIMATED FARE</Text>
-          <Text style={s.heroAmount}>{money(total)} <Text style={s.currency}>MMK</Text></Text>
-          <Text style={s.heroFoot}>{distance || "0"} km × {money(rate)} MMK + base fare</Text>
-          <Action title={activeTrip ? "FINISH & SAVE TRIP" : "START NEW TRIP"} onPress={activeTrip ? finishTrip : beginTrip}/>
+          <Text style={s.heroLabel}>ODOMETER (ODO)</Text>
+          <Text style={s.heroAmount}>{money(odoStart + (Number(distance) || 0) * 1000)} <Text style={s.currency}>KM</Text></Text>
+          <Text style={s.heroFoot}>START ODO · {money(odoStart)} KM</Text>
+          <View style={{flexDirection:"row", gap:10}}>
+            <Pressable style={[s.action,{flex:1}]} onPress={() => setOdoStart(v => Math.max(0, v - 1000))}>
+              <Text style={s.actionText}>− 1000</Text>
+            </Pressable>
+            <Pressable style={[s.action,{flex:1}]} onPress={() => setOdoStart(v => v + 1000)}>
+              <Text style={s.actionText}>+ 1000</Text>
+            </Pressable>
+          </View>
+          <Action title={activeTrip ? "ခရီးပြီးဆုံး၍ သိမ်းရန်" : "ခရီးစတင်ရန်"} onPress={activeTrip ? finishTrip : beginTrip}/>
         </View>
         <View style={s.quickGrid}>
           <Pressable style={s.quickCard} onPress={() => setScreen("map")}><Text style={s.quickIcon}>⌖</Text><Text style={s.quickTitle}>GPS Map</Text><Text style={s.quickHint}>Track location</Text></Pressable>
@@ -183,75 +1308,448 @@ export default function App() {
           <Pressable style={s.quickCard} onPress={() => setScreen("fare")}><Text style={s.quickIcon}>៛</Text><Text style={s.quickTitle}>Fare Calculator</Text><Text style={s.quickHint}>Calculate fare</Text></Pressable>
           <Pressable style={s.quickCard} onPress={() => setScreen("settings")}><Text style={s.quickIcon}>⚙</Text><Text style={s.quickTitle}>Driver Settings</Text><Text style={s.quickHint}>Profile & vehicle</Text></Pressable>
         </View>
-        <Section title="LATEST TRIP">
-          {history.length ? <View><Text style={s.itemMain}>{history[0].pickup} → {history[0].destination}</Text><Text style={s.muted}>{history[0].endTime}</Text><Text style={s.amountSmall}>{money(history[0].total)} MMK</Text></View>
+        <Section title="နောက်ဆုံးခရီးစဉ်">
+          {history.length ? <View><Text style={s.itemMain}>{history[0].pickup} → {history[0].destination}</Text><Text style={s.muted}>{history[0].endTime}</Text><Text style={s.amountSmall}>{money(history[0].total)} ကျပ်</Text></View>
           : <Text style={s.muted}>No trips saved yet. Start a trip to create your first record.</Text>}
         </Section>
       </>}
 
       {screen === "map" && <>
-        <Section title="LIVE LOCATION">
-          <View style={s.gpsLine}><View style={[s.onlineDot, {backgroundColor: gpsStatus.includes("GPS") ? "#2BD6A4" : "#EAA64B"}]}/><Text style={s.gpsText}>{gpsStatus}</Text></View>
-          <Action title="GET CURRENT GPS LOCATION" onPress={startGPS}/>
-          {activeTrip && <Action title="UPDATE GPS POINT" secondary onPress={addGPSPoint}/>}
+        <Section title="လက်ရှိတည်နေရာ">
+          <View style={s.gpsLine}><View style={[s.onlineDot, {backgroundColor: gpsStatus.includes("တည်နေရာ") ? "#2BD6A4" : "#EAA64B"}]}/><Text style={s.gpsText}>{gpsStatus}</Text></View>
+          <Action title="လက်ရှိ GPS တည်နေရာ ရယူရန်" onPress={startGPS}/>
+          {activeTrip && <Action title="GPS တည်နေရာ အသစ်ယူရန်" secondary onPress={addGPSPoint}/>}
           {coords && <Text style={s.coords}>{coords.latitude.toFixed(6)}, {coords.longitude.toFixed(6)}</Text>}
         </Section>
-        <Section title="MAP VIEW">
-          {coords ? <MapView style={s.map} region={{...coords, latitudeDelta: 0.025, longitudeDelta: 0.025}}>
-            {route.length > 1 && <Polyline coordinates={route} strokeColor="#27D5AA" strokeWidth={5}/>}
-            <Marker coordinate={coords} title="Current location"/>
-          </MapView> : <View style={s.mapPlaceholder}><Text style={s.mapGlyph}>⌖</Text><Text style={s.muted}>Tap “Get Current GPS Location” to show your position on the map.</Text></View>}
+        <Section title="မြေပုံ">
+          <WebView
+            originWhitelist={["*"]}
+            source={{ html: mapHtml }}
+            javaScriptEnabled
+            domStorageEnabled
+            style={{ height: 280, width: "100%", backgroundColor: "#111827" }}
+          />
         </Section>
-        <Section title="TRIP DETAILS">
-          <Field label="PICKUP / START" value={pickup} onChangeText={setPickup}/>
-          <Field label="DESTINATION" value={destination} onChangeText={setDestination} placeholder="Enter destination"/>
-          <Field label="DISTANCE (KM)" value={distance} onChangeText={setDistance} keyboardType="decimal-pad"/>
+        <Section title="ခရီးစဉ်အချက်အလက်">
+          <Field label="ခရီးစတင်နေရာ" value={pickup} onChangeText={setPickup}/>
+          <Field label="ခရီးဆုံးနေရာ" value={destination} onChangeText={setDestination} placeholder="Enter destination"/>
+          <Field label="ခရီးအကွာအဝေး (ကီလိုမီတာ)" value={distance} onChangeText={setDistance} keyboardType="decimal-pad"/>
           <Text style={s.muted}>GPS points are collected when you tap Update GPS Point. Continuous background tracking is not enabled in this prototype.</Text>
         </Section>
-        {activeTrip ? <Action title="FINISH & SAVE TRIP" onPress={finishTrip}/> : <Action title="START TRIP" onPress={beginTrip}/>}
+        {activeTrip ? <Action title="ခရီးပြီးဆုံး၍ သိမ်းရန်" onPress={finishTrip}/> : <Action title="ခရီးစတင်ရန်" onPress={beginTrip}/>}
       </>}
 
       {screen === "fare" && <>
-        <View style={s.heroCard}><Text style={s.heroLabel}>TOTAL FARE</Text><Text style={s.heroAmount}>{money(total)} <Text style={s.currency}>MMK</Text></Text><Text style={s.heroFoot}>Calculated automatically</Text></View>
-        <Section title="FARE INPUTS">
-          <Field label="DISTANCE (KM)" value={distance} onChangeText={setDistance} keyboardType="decimal-pad"/>
-          <Field label="BASE FARE (MMK)" value={baseFare} onChangeText={setBaseFare} keyboardType="numeric"/>
-          <Field label="PRICE PER KM (MMK)" value={rate} onChangeText={setRate} keyboardType="numeric"/>
-          <View style={s.breakdown}><Text style={s.breakLabel}>Base fare</Text><Text style={s.breakValue}>{money(baseFare)} MMK</Text></View>
-          <View style={s.breakdown}><Text style={s.breakLabel}>Distance fare</Text><Text style={s.breakValue}>{money((Number(distance)||0)*(Number(rate)||0))} MMK</Text></View>
-          <View style={s.breakdownTotal}><Text style={s.breakTotalLabel}>TOTAL</Text><Text style={s.breakTotalValue}>{money(total)} MMK</Text></View>
+        <View style={s.heroCard}><Text style={s.heroLabel}>TOTAL FARE</Text><Text style={s.heroAmount}>{money(total)} <Text style={s.currency}>ကျပ်</Text></Text><Text style={s.heroFoot}>Calculated automatically</Text></View>
+        <Section title="ယာဉ်မောင်းခ အချက်အလက်">
+          <Field label="ခရီးအကွာအဝေး (ကီလိုမီတာ)" value={distance} onChangeText={setDistance} keyboardType="decimal-pad"/>
+          <Field label="အခြေခံခ (ကျပ်)" value={baseFare} onChangeText={setBaseFare} keyboardType="numeric"/>
+          <Field label="တစ်ကီလိုမီတာနှုန်း (ကျပ်)" value={rate} onChangeText={setRate} keyboardType="numeric"/>
+          <View style={s.breakdown}>
+            <Text style={s.breakLabel}>{timeLabel}</Text>
+            <Text style={s.breakValue}>{money(timeSurcharge)} ကျပ်</Text>
+          </View>
+          <Section title="🌅🌙 မနက် / ည အပိုကြေးဇယား">
+            <View style={s.breakdown}><Text style={s.breakLabel}>🌅 မနက် ၄:၀၀ – ၅:၀၀</Text><Text style={s.breakValue}>၃,၀၀၀ ကျပ်</Text></View>
+            <View style={s.breakdown}><Text style={s.breakLabel}>🌄 မနက် ၅:၀၀ – ၆:၀၀</Text><Text style={s.breakValue}>၂,၀၀၀ ကျပ်</Text></View>
+            <View style={s.breakdown}><Text style={s.breakLabel}>🌙 ည ၈:၀၀ – ၉:၀၀</Text><Text style={s.breakValue}>၁,၀၀၀ ကျပ်</Text></View>
+            <View style={s.breakdown}><Text style={s.breakLabel}>🌙 ည ၉:၀၀ – ၁၀:၀၀</Text><Text style={s.breakValue}>၃,၀၀၀ ကျပ်</Text></View>
+            <View style={s.breakdown}><Text style={s.breakLabel}>🌙 ည ၁၀:၀၀ – ၁၁:၀၀</Text><Text style={s.breakValue}>၄,၀၀၀ ကျပ်</Text></View>
+            <View style={s.breakdown}><Text style={s.breakLabel}>🌃 ည ၁၁:၀၀ – မနက် ၄:၀၀</Text><Text style={s.breakValue}>၄,၀၀၀ ကျပ်</Text></View>
+          </Section>
+          {userRole === "driver" && <>
+            <Text style={s.muted}>Admin သတ်မှတ်ထားသော အခြေခံခ ကန့်သတ်ချက် - {money(minBaseFare)} မှ {money(maxBaseFare)} ကျပ်</Text>
+            <Text style={s.muted}>တစ်ကီလိုမီတာနှုန်း ကန့်သတ်ချက် - {money(minRate)} မှ {money(maxRate)} ကျပ်</Text>
+            <Action title="ကိုယ်ပိုင်နှုန်းထား သိမ်းရန်" onPress={saveDriverPricing}/>
+          </>}
+          <View style={s.breakdown}><Text style={s.breakLabel}>Base fare</Text><Text style={s.breakValue}>{money(baseFare)} ကျပ်</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>Distance fare</Text><Text style={s.breakValue}>{money((Number(distance)||0)*(Number(rate)||0))} ကျပ်</Text></View>
+          <View style={s.breakdownTotal}><Text style={s.breakTotalLabel}>TOTAL</Text><Text style={s.breakTotalValue}>{money(total)} ကျပ်</Text></View>
         </Section>
       </>}
 
       {screen === "history" && <>
         <Section title={`SAVED TRIPS · ${history.length}`}>
+          <Action
+            title={`အွန်လိုင်းသို့ ပြန်တင်ရန် (${history.filter(t => t.syncStatus === "pending").length})`}
+            onPress={syncPendingTrips}
+          />
           {history.length === 0 ? <Text style={s.muted}>No trip history yet.</Text> : history.map((t) =>
             <View key={t.id} style={s.historyItem}>
-              <View style={s.historyTop}><Text style={s.itemMain}>{t.distanceKm} km trip</Text><Text style={s.amountSmall}>{money(t.total)} MMK</Text></View>
+              <View style={s.historyTop}><Text style={s.itemMain}>{t.distanceKm} km trip</Text><Text style={s.amountSmall}>{money(t.total)} ကျပ်</Text></View>
               <Text style={s.muted}>{t.pickup} → {t.destination}</Text>
               <Text style={s.historyMeta}>{t.endTime} · {t.carNumber}</Text>
+              <Text style={s.historyMeta}>
+                {t.syncStatus === "synced" ? "☁️ Online သိမ်းပြီး" : t.syncStatus === "pending" ? "⏳ Online မတင်ရသေး" : "အဟောင်းမှတ်တမ်း · Sync အခြေအနေမသိ"}
+              </Text>
             </View>
           )}
         </Section>
       </>}
 
-      {screen === "settings" && <>
-        <Section title="DRIVER PROFILE">
-          <Field label="DRIVER NAME" value={driverName} onChangeText={setDriverName}/>
-          <Field label="VEHICLE / PLATE NUMBER" value={carNumber} onChangeText={setCarNumber}/>
-          <Text style={s.muted}>Changes are saved automatically on this device.</Text>
-          <Action title="SAVE PROFILE" onPress={() => { AsyncStorage.setItem(STORE_KEY, JSON.stringify({history, driverName, carNumber})); Alert.alert("Saved", "Driver and vehicle details saved."); }}/>
+      {screen === "admin" && userRole === "admin" && <>
+        <Section title="စီမံခန့်ခွဲသူ Dashboard">
+          <Text style={s.muted}>Fast Taxi · Admin အကောင့်</Text>
+          <Text style={s.itemMain}>မူလ ယာဉ်မောင်းခနှုန်းထားများ</Text>
+          <Field label="အခြေခံခ (ကျပ်)" value={baseFare} onChangeText={setBaseFare} keyboardType="numeric"/>
+          <Field label="တစ်ကီလိုမီတာနှုန်း (ကျပ်)" value={rate} onChangeText={setRate} keyboardType="numeric"/>
+          <Text style={s.itemMain}>အခြေခံခ ကန့်သတ်ချက်</Text>
+          <Field label="အနည်းဆုံး အခြေခံခ (ကျပ်)" value={minBaseFare} onChangeText={setMinBaseFare} keyboardType="numeric"/>
+          <Field label="အများဆုံး အခြေခံခ (ကျပ်)" value={maxBaseFare} onChangeText={setMaxBaseFare} keyboardType="numeric"/>
+          <Text style={s.itemMain}>တစ်ကီလိုမီတာနှုန်း ကန့်သတ်ချက်</Text>
+          <Field label="အနည်းဆုံးနှုန်း (ကျပ်)" value={minRate} onChangeText={setMinRate} keyboardType="numeric"/>
+          <Field label="အများဆုံးနှုန်း (ကျပ်)" value={maxRate} onChangeText={setMaxRate} keyboardType="numeric"/>
+          <Action title="နှုန်းထားများ သိမ်းရန်" onPress={savePricing}/>
+
+          <Section title="Driver Support တောင်းဆိုချက်များ">
+            <Text style={s.muted}>
+              ယာဉ်မောင်းများ ပေးပို့ထားသော အကူအညီတောင်းခံချက်များ
+            </Text>
+            <Action
+              title={adminSupportLoading ? "ဖတ်ရှုနေပါသည်..." : "Support စာရင်း ပြန်ဖတ်ရန်"}
+              onPress={loadAdminSupportRequests}
+            />
+            {adminSupportRequests.length === 0 ? (
+              <Text style={s.muted}>
+                {adminSupportLoading ? "စာရင်းဖတ်နေပါသည်..." : "တောင်းဆိုချက် မရှိသေးပါ။"}
+              </Text>
+            ) : adminSupportRequests.map((item) => (
+              <View key={item.id} style={s.historyItem}>
+                <Text style={s.itemMain}>{item.category}</Text>
+                <Text style={s.muted}>Driver: {item.driver_email || "မသိရှိပါ"}</Text>
+                <Text style={s.muted}>{item.message}</Text>
+                <Text style={s.historyMeta}>
+                  {item.created_at ? new Date(item.created_at).toLocaleString() : ""}
+                </Text>
+                <Text style={s.itemMain}>
+                  လက်ရှိအခြေအနေ: {item.status || "pending"}
+                </Text>
+                <Action
+                  title="Pending"
+                  secondary
+                  onPress={() => updateAdminSupportStatus(item.id, "pending")}
+                />
+                <Action
+                  title="In Progress"
+                  secondary
+                  onPress={() => updateAdminSupportStatus(item.id, "in_progress")}
+                />
+                <Action
+                  title="Resolved"
+                  secondary
+                  onPress={() => updateAdminSupportStatus(item.id, "resolved")}
+                />
+                  <Text style={s.itemMain}>Admin မှ ပြန်စာပို့ရန်</Text>
+                  <TextInput
+                    value={adminReplyDrafts[item.id] || ""}
+                    onChangeText={(value) =>
+                      setAdminReplyDrafts(prev => ({ ...prev, [item.id]: value }))
+                    }
+                    multiline
+                    placeholder="ယာဉ်မောင်းထံ ပြန်ပြောလိုသော စာရေးပါ..."
+                    placeholderTextColor="#68758B"
+                    style={[s.input, { minHeight: 80, paddingTop: 12 }]}
+                  />
+                  <Action
+                    title="ပြန်စာပို့ရန်"
+                    onPress={() => sendAdminReply(item.id)}
+                  />
+                  {item.admin_reply ? (
+                    <Text style={s.muted}>နောက်ဆုံးပို့ထားသော ပြန်စာ: {item.admin_reply}</Text>
+                  ) : null}
+
+              </View>
+            ))}
+          </Section>
+
+          <Section title="Driver Management · ယာဉ်မောင်းစီမံခန့်ခွဲမှု">
+            <Text style={s.muted}>
+              ယာဉ်မောင်းအားလုံး၏ အကောင့်အခြေအနေကို စီမံနိုင်ပါသည်။
+            </Text>
+            <Action
+              title="ယာဉ်မောင်းစာရင်း ပြန်ဖတ်ရန်"
+              secondary
+              onPress={loadGroupDrivers}
+            />
+            {groupDrivers.length === 0 ? (
+              <Text style={s.muted}>ယာဉ်မောင်းစာရင်း မရှိသေးပါ။</Text>
+            ) : groupDrivers.map((item) => (
+              <View key={item.user_id} style={s.historyItem}>
+                {item.profile_photo_url ? (
+                  <Image
+                    source={{ uri: item.profile_photo_url }}
+                    style={{ width: 100, height: 100, borderRadius: 50, marginBottom: 10 }}
+                    resizeMode="cover"
+                  />
+                ) : null}
+                <Text style={s.itemMain}>
+                  {item.driver_name || item.email || item.user_id}
+                </Text>
+                <Text style={s.muted}>
+                  ဖုန်း: {item.phone || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.muted}>
+                  ကားနံပါတ်: {item.car_number || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.muted}>
+                  အီးမေးလ်: {item.email || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.muted}>
+                  NRC: {item.nrc_number || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.muted}>
+                  နေရပ်လိပ်စာ: {item.address || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.muted}>
+                  ယာဉ်အမျိုးအစား: {item.car_type || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.muted}>
+                  ကားမော်ဒယ်: {item.car_model || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.muted}>
+                  ကားအရောင်: {item.car_color || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.muted}>
+                  ယာဉ်မောင်းလိုင်စင်: {item.license_number || "မရှိသေးပါ"}
+                </Text>
+                <Text style={s.itemMain}>
+                  အခြေအနေ: {item.status === "suspended" ? "Suspended" : "Active"}
+                </Text>
+                {item.status === "suspended" ? (
+                  <Action
+                    title="Active ပြန်ဖွင့်ရန်"
+                    onPress={() => updateDriverStatus(item.user_id, "active")}
+                  />
+                ) : (
+                  <Action
+                    title="Suspended လုပ်ရန်"
+                    secondary
+                    onPress={() => updateDriverStatus(item.user_id, "suspended")}
+                  />
+                )}
+              </View>
+            ))}
+          </Section>
+
+          <Section title="Driver Group စီမံခန့်ခွဲမှု">
+            <Field label="Group အမည်" value={driverGroupName}
+              onChangeText={setDriverGroupName}
+              placeholder="ဥပမာ - Yangon Group" />
+            <Field label="Group အကြောင်းအရာ"
+              value={driverGroupDescription}
+              onChangeText={setDriverGroupDescription}
+              placeholder="ဖော်ပြချက် (မဖြည့်လည်းရသည်)" />
+            <Action title="Group အသစ် ဖန်တီးရန်"
+              onPress={createDriverGroup} />
+            <Action
+              title={driverGroupsLoading ? "ဖတ်ရှုနေပါသည်..." : "Group နှင့် ယာဉ်မောင်းစာရင်း ပြန်ဖတ်ရန်"}
+              secondary
+              onPress={async () => {
+                await loadDriverGroups();
+                await loadGroupDrivers();
+              }}
+            />
+            <Text style={s.itemMain}>Group စာရင်း</Text>
+            {driverGroups.length === 0 ? (
+              <Text style={s.muted}>Group မရှိသေးပါ။</Text>
+            ) : driverGroups.map((item) => (
+              <View key={item.id} style={s.historyItem}>
+                <Text style={s.itemMain}>{item.name}</Text>
+                {!!item.description && <Text style={s.muted}>{item.description}</Text>}
+                <Action
+              title={selectedGroupId === item.id ? "ရွေးချယ်ထားသော Group" : "ဒီ Group ကို ရွေးရန်"}
+              secondary
+              onPress={() => {
+                setSelectedGroupId(item.id);
+                setEditGroupName(item.name || "");
+                setEditGroupDescription(item.description || "");
+                loadGroupMembers(item.id);
+              }}
+            />
+            {selectedGroupId === item.id && (
+              <>
+                <Field label="Group အမည် ပြင်ရန်" value={editGroupName} onChangeText={setEditGroupName} />
+                <Field label="Group အကြောင်းအရာ ပြင်ရန်" value={editGroupDescription} onChangeText={setEditGroupDescription} />
+                <Action title="Group အချက်အလက် သိမ်းရန်" onPress={saveDriverGroup} />
+                <Action title="ဒီ Group ကို ဖျက်ရန်" secondary onPress={() => confirmDeleteDriverGroup(item.id, item.name)} />
+              </>
+            )}
+              </View>
+            ))}
+            <Text style={s.itemMain}>ယာဉ်မောင်းများ</Text>
+            {!selectedGroupId ? (
+              <Text style={s.muted}>အရင်ဆုံး Group တစ်ခု ရွေးပါ။</Text>
+            ) : groupDrivers.length === 0 ? (
+              <Text style={s.muted}>ယာဉ်မောင်းစာရင်း မရှိသေးပါ။ ပြန်ဖတ်ပါ။</Text>
+            ) : groupDrivers.map((item) => {
+              const isMember = groupMembers.some(
+                (member) => member.user_id === item.user_id
+              );
+              return (
+                <View key={item.user_id} style={s.historyItem}>
+                  <Text style={s.itemMain}>
+                    {item.driver_name || item.email || item.user_id}
+                  </Text>
+                  <Text style={s.muted}>
+                    ကားနံပါတ်: {item.car_number || "မရှိသေးပါ"}
+                  </Text>
+                  <Action
+                    title={isMember ? "Group မှ ဖယ်ရန်" : "Group ထဲ ထည့်ရန်"}
+                    secondary
+                    onPress={() => toggleDriverGroupMember(item.user_id)}
+                  />
+                </View>
+              );
+            })}
+          </Section>
         </Section>
-        <Section title="ACCOUNT">
-          <Text style={s.muted}>Signed in as {driverName}. This prototype uses local demo login and does not verify credentials with a server.</Text>
-          <Action title="SIGN OUT" danger onPress={() => {setLoggedIn(false); setPassword(""); setDriver("");}}/>
+      </>}
+
+      {screen === "settings" && <>
+        <Section title="ယာဉ်မောင်း ကိုယ်ရေးအချက်အလက်">
+          <Field label="ယာဉ်မောင်းအမည်" value={driverName} onChangeText={setDriverName}/>
+          <Field label="ဖုန်းနံပါတ်" value={profilePhone} onChangeText={setProfilePhone} keyboardType="phone-pad"/>
+          <Field label="အီးမေးလ် (Login အကောင့်)" value={driver} keyboardType="email-address" autoCapitalize="none"/>
+          <Field label="မှတ်ပုံတင် (NRC)" value={profileNrc} onChangeText={setProfileNrc}/>
+          <Field label="နေရပ်လိပ်စာ" value={profileAddress} onChangeText={setProfileAddress}/>
+        </Section>
+        <Section title="ယာဉ်အချက်အလက်">
+          <Field label="ယာဉ်နံပါတ်" value={carNumber} onChangeText={setCarNumber} autoCapitalize="characters"/>
+          <Field label="ယာဉ်အမျိုးအစား" value={carType} onChangeText={setCarType}/>
+          <Field label="ယာဉ်မော်ဒယ်" value={carModel} onChangeText={setCarModel}/>
+          <Field label="ယာဉ်အရောင်" value={carColor} onChangeText={setCarColor}/>
+          <Field label="ယာဉ်မောင်းလိုင်စင်နံပါတ်" value={licenseNumber} onChangeText={setLicenseNumber}/>
+          <Field label="Profile ဓာတ်ပုံ URL (ရှိလျှင်)" value={profilePhotoUrl} onChangeText={setProfilePhotoUrl} autoCapitalize="none"/>
+          <Text style={s.muted}>အချက်အလက်များကို သင့်အကောင့်နှင့် ချိတ်ဆက်ထားသော Database ထဲ သိမ်းပါမည်။</Text>
+          <Action title="ကိုယ်ရေးအချက်အလက် သိမ်းရန်" onPress={saveDriverProfile}/>
+        </Section>
+        <Section title="အသိပေးချက် ဆက်တင်များ">
+          {[
+            ["ခရီးစဉ်အသစ် အသိပေးချက်", notifyNewRide, setNotifyNewRide],
+            ["ငွေပေးချေမှု အသိပေးချက်", notifyPayment, setNotifyPayment],
+            ["Admin ကြေညာချက်", notifyAnnouncement, setNotifyAnnouncement],
+            ["အသိပေးချက် အသံ", notifySound, setNotifySound],
+            ["တုန်ခါမှု", notifyVibration, setNotifyVibration]
+          ].map(([label, value, setter]) => (
+            <View key={label} style={{flexDirection:"row", justifyContent:"space-between", alignItems:"center", paddingVertical:10}}>
+              <Text style={s.itemMain}>{label}</Text>
+              <Switch value={value} onValueChange={setter} />
+            </View>
+          ))}
+          <Action title="အသိပေးချက် ဆက်တင်များ သိမ်းရန်" onPress={saveNotificationSettings}/>
+        </Section>
+        <Section title="အကောင့်နှင့် လုံခြုံရေး">
+          <Text style={s.muted}>Signed in as {driver}. Supabase အကောင့်ဖြင့် ဝင်ထားပါသည်။</Text>
+          <Field label="Password အသစ် (အနည်းဆုံး ၆ လုံး)" value={newPassword} onChangeText={setNewPassword} secureTextEntry autoCapitalize="none"/>
+          <Field label="Password အသစ် ထပ်ဖြည့်ပါ" value={confirmNewPassword} onChangeText={setConfirmNewPassword} secureTextEntry autoCapitalize="none"/>
+          <Action title="Password အသစ် ပြောင်းရန်" onPress={changePassword}/>
+
+          <Action title="အကောင့်မှ ထွက်ရန်" danger onPress={async () => {
+            const { error } = await supabase.auth.signOut();
+            if (error) {
+              Alert.alert("ထွက်မရပါ", error.message);
+              return;
+            }
+            setLoggedIn(false);
+            setUserRole("driver");
+            setPassword("");
+            setDriver("");
+          }}/>
+        </Section>
+        <Section title="Admin နှင့် အကူအညီ">
+          <Text style={s.muted}>အကူအညီလိုအပ်ပါက အောက်ပါအမျိုးအစားကို ရွေးပြီး Admin ထံ ပေးပို့နိုင်ပါသည်။</Text>
+          {["အထွေထွေ အကူအညီ", "ငွေပေးချေမှု ပြဿနာ", "ခရီးစဉ် ပြဿနာ", "အကောင့် ပြဿနာ", "အခြား"].map(item => (
+            <Pressable
+              key={item}
+              onPress={() => setSupportCategory(item)}
+              style={{
+                padding: 12,
+                marginTop: 7,
+                borderRadius: 8,
+                backgroundColor: supportCategory === item ? "#174A36" : "#202B3B",
+                borderWidth: 1,
+                borderColor: supportCategory === item ? "#35C98A" : "#39465A"
+              }}>
+              <Text style={s.itemMain}>{supportCategory === item ? "✓ " : ""}{item}</Text>
+            </Pressable>
+          ))}
+          <Text style={s.fieldLabel}>ပြဿနာအကြောင်းအရာ</Text>
+          <TextInput
+            value={supportMessage}
+            onChangeText={setSupportMessage}
+            multiline
+            numberOfLines={5}
+            textAlignVertical="top"
+            placeholder="မေးမြန်းလိုသည်များ သို့မဟုတ် တိုင်ကြားချက်ကို ရေးပါ..."
+            placeholderTextColor="#68758B"
+            style={[s.input, { minHeight: 110, paddingTop: 12 }]}
+          />
+          <Action
+            title={supportSending ? "ပေးပို့နေပါသည်..." : "Admin ထံ ပေးပို့ရန်"}
+            onPress={submitSupportRequest}
+          />
+
+          <Section title="မိမိပေးပို့ထားသော တောင်းဆိုချက်များ">
+            <Action
+              title={mySupportLoading ? "ဖတ်ရှုနေပါသည်..." : "တောင်းဆိုချက် အခြေအနေ ပြန်စစ်ရန်"}
+              secondary
+              onPress={loadMySupportRequests}
+            />
+            {mySupportRequests.length === 0 ? (
+              <Text style={s.muted}>
+                {mySupportLoading ? "ဖတ်ရှုနေပါသည်..." : "တောင်းဆိုချက် မရှိသေးပါ။"}
+              </Text>
+            ) : mySupportRequests.map((item) => (
+              <View key={item.id} style={s.historyItem}>
+                <Text style={s.itemMain}>{item.category}</Text>
+                <Text style={s.muted}>{item.message}</Text>
+                <Text style={s.historyMeta}>
+                  {item.created_at ? new Date(item.created_at).toLocaleString() : ""}
+                </Text>
+                <Text style={s.itemMain}>
+                  အခြေအနေ: {item.status === "resolved" ? "ဖြေရှင်းပြီး" :
+                    item.status === "in_progress" ? "လုပ်ဆောင်နေဆဲ" : "စောင့်ဆိုင်းနေဆဲ"}
+                </Text>
+                {item.admin_reply ? (
+                  <Text style={s.muted}>Admin ပြန်စာ: {item.admin_reply}</Text>
+                ) : (
+                  <Text style={s.muted}>Admin မှ ပြန်စာမပို့ရသေးပါ။</Text>
+                )}
+              </View>
+            ))}
+          </Section>
+
+        </Section>
+        <Section title="အခြား ဆက်တင်များ">
+          <View style={{paddingVertical: 10}}>
+            <Text style={s.itemMain}>Fast Taxi App Version</Text>
+            <Text style={s.muted}>Version {require("./app.json").expo.version}</Text>
+          </View>
+          <Action
+            title="အသုံးပြုမှု စည်းကမ်းချက်များ"
+            secondary
+            onPress={() => Alert.alert(
+              "အသုံးပြုမှု စည်းကမ်းချက်များ",
+              "Fast Taxi ကို အသုံးပြုရာတွင် မှန်ကန်သော ကိုယ်ရေးအချက်အလက်နှင့် ယာဉ်အချက်အလက်များ ပေးသွင်းရပါမည်။ ခရီးစဉ်နှင့် ငွေပေးချေမှုဆိုင်ရာ စည်းကမ်းချက်များကို Admin မှ သတ်မှတ်ပေးမည်ဖြစ်ပါသည်။ ဤစာသားသည် မူဝါဒအပြည့်အစုံ မဟုတ်သေးပါ။"
+            )}
+          />
+          <Action
+            title="ကိုယ်ရေးအချက်အလက် မူဝါဒ"
+            secondary
+            onPress={() => Alert.alert(
+              "ကိုယ်ရေးအချက်အလက် မူဝါဒ",
+              "Fast Taxi သည် အကောင့်၊ ယာဉ်မောင်းနှင့် ခရီးစဉ်ဆိုင်ရာ အချက်အလက်များကို ဝန်ဆောင်မှုပေးရန် အသုံးပြုပါသည်။ အချက်အလက်အသုံးပြုမှုနှင့် သိမ်းဆည်းမှုဆိုင်ရာ မူဝါဒအပြည့်အစုံကို Admin မှ အတည်ပြုပြီး ထည့်သွင်းရန် လိုအပ်ပါသည်။"
+            )}
+          />
         </Section>
       </>}
     </ScrollView>
 
     <View style={s.nav}>
       {[
-        ["home","⌂","HOME"],["map","⌖","GPS"],["history","▤","TRIPS"],["fare","៛","FARE"],["settings","⚙","MORE"]
+        ["home","⌂","ပင်မ"],["map","⌖","တည်နေရာ"],["history","▤","ခရီးစဉ်"],["fare","៛","ယာဉ်မောင်းခ"],
+        ...(userRole === "admin" ? [["admin","⚙","စီမံခန့်ခွဲမှု"]] : []),
+        ["settings","⚙","အခြား"]
       ].map(([key, icon, label]) => <Pressable key={key} style={s.navItem} onPress={() => setScreen(key)}>
         <Text style={[s.navIcon, screen === key && s.navActive]}>{icon}</Text>
         <Text style={[s.navLabel, screen === key && s.navActive]}>{label}</Text>
