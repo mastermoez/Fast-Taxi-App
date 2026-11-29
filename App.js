@@ -130,12 +130,21 @@ export default function App() {
   const [pickup, setPickup] = useState("လက်ရှိတည်နေရာ");
   const [destination, setDestination] = useState("");
   const [coords, setCoords] = useState(null);
+  const mapWebViewRef = useRef(null);
+  const [mapReady, setMapReady] = useState(false);
   const [route, setRoute] = useState([]);
   const [gpsStatus, setGpsStatus] = useState("GPS မစတင်ရသေးပါ");
   const [activeTrip, setActiveTrip] = useState(false);
   const [tripStarted, setTripStarted] = useState("");
   const lastGpsPoint = useRef(null);
   const lastGpsTimestamp = useRef(null);
+
+  useEffect(() => {
+    if (!mapReady || !coords) return;
+    mapWebViewRef.current?.injectJavaScript(
+      `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); true;`
+    );
+  }, [coords, mapReady]);
   useEffect(() => {
     (async () => {
       try {
@@ -368,7 +377,7 @@ export default function App() {
     [baseFare, distance, rate, timeSurcharge]);
 
 
-  const mapHtml = `<!DOCTYPE html>
+  const mapHtml = useMemo(() => `<!DOCTYPE html>
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -397,7 +406,7 @@ const pickupText = ${JSON.stringify(pickup)};
 const destinationText = ${JSON.stringify(destination)};
 const tomtomApiKey = ${JSON.stringify(process.env.EXPO_PUBLIC_TOMTOM_API_KEY || "")};
 const center = current || [16.8661, 96.1951];
-const map = L.map('map').setView(center, 15);
+const map = L.map('map').setView(center, 18);
 
 const normalLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19,
@@ -444,15 +453,31 @@ function setMapType(type) {
 if (points.length > 0) {
   L.polyline(points, {color:'#27D5AA', weight:5}).addTo(map);
 }
+const carIcon = L.divIcon({
+  className: 'car-icon',
+  html: '🚕',
+  iconSize: [38, 38],
+  iconAnchor: [19, 19]
+});
+let carMarker = null;
+
 if (current) {
-  const carIcon = L.divIcon({
-    className: 'car-icon',
-    html: '🚕',
-    iconSize: [38, 38],
-    iconAnchor: [19, 19]
-  });
-  L.marker(current, {icon: carIcon}).addTo(map).bindPopup('Fast Taxi - လက်ရှိ GPS');
+  carMarker = L.marker(current, {icon: carIcon})
+    .addTo(map)
+    .bindPopup('Fast Taxi - လက်ရှိ GPS');
 }
+
+window.updateFastTaxiLocation = function(lat, lng) {
+  const next = [lat, lng];
+  if (!carMarker) {
+    carMarker = L.marker(next, {icon: carIcon})
+      .addTo(map)
+      .bindPopup('Fast Taxi - လက်ရှိ GPS');
+  } else {
+    carMarker.setLatLng(next);
+  }
+  map.setView(next, 18, {animate: true});
+};
 
 async function findPlace(query) {
   if (!query || query === 'Current location') return null;
@@ -488,16 +513,18 @@ async function addTripPins() {
 
   if (tripPoints.length === 2) {
     L.polyline(tripPoints, {color:'#FFB547', weight:4, dashArray:'8, 8'}).addTo(map);
-    map.fitBounds(L.latLngBounds(tripPoints), {padding:[35,35]});
-  } else if (tripPoints.length === 1) {
-    map.setView(tripPoints[0], 15);
+    if (!current) {
+      map.fitBounds(L.latLngBounds(tripPoints), {padding:[35,35]});
+    }
+  } else if (tripPoints.length === 1 && !current) {
+    map.setView(tripPoints[0], 18);
   }
 }
 
 addTripPins();
 </script>
 </body>
-</html>`;
+</html>`, [pickup, destination]);
 
   async function startGPS() {
     try {
@@ -1356,10 +1383,19 @@ async function saveDriverProfile() {
         </Section>
         <Section title="မြေပုံ">
           <WebView
+            ref={mapWebViewRef}
             originWhitelist={["*"]}
             source={{ html: mapHtml }}
             javaScriptEnabled
             domStorageEnabled
+            onLoadEnd={() => {
+              setMapReady(true);
+              if (coords) {
+                mapWebViewRef.current?.injectJavaScript(
+                  `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); true;`
+                );
+              }
+            }}
             style={{ height: 280, width: "100%", backgroundColor: "#111827" }}
           />
         </Section>
