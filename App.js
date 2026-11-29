@@ -1822,6 +1822,7 @@ async function saveDriverProfile() {
           />
           {history.length === 0 ? <Text style={s.muted}>No trip history yet.</Text> : history.map((t) =>
             <Pressable key={t.id} style={s.historyItem} onPress={() => {
+              fastTaxiVibrate("tap");
               setSelectedTrip(t);
               setScreen("receipt");
             }}>
