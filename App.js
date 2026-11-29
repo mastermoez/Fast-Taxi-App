@@ -517,23 +517,24 @@ export default function App() {
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'"/>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.2/dist/maplibre-gl.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.2/dist/maplibre-gl.css'">
 <style>
 html,body,#map{height:100%;width:100%;margin:0;background:#111827}
-.leaflet-container{background:#111827}
-.map-controls{position:absolute;z-index:1000;top:10px;right:10px;display:flex;flex-direction:column;align-items:flex-end;max-width:calc(100% - 20px)}
-.map-type-toggle{border:0;border-radius:7px;padding:6px 9px;background:#101827;color:white;font-weight:bold;font-size:10px;box-shadow:0 2px 8px #0008}
-.map-type-options{display:none;flex-direction:column;gap:4px;margin-top:5px;padding:5px;background:#101827;border-radius:9px;box-shadow:0 2px 8px #0008}
+.map-controls{position:absolute;z-index:10;top:10px;right:10px;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+.map-controls button{border:0;border-radius:7px;padding:8px 11px;background:#172337;color:white;font-weight:bold;font-size:11px}
+.map-controls button.active{background:#e5ad32;color:#111}
+.map-type-options{display:none;flex-direction:column;gap:4px;padding:5px;background:#101827;border-radius:9px}
 .map-type-options.open{display:flex}
-.map-controls button{border:0;border-radius:7px;padding:9px 11px;background:#273449;color:white;font-weight:bold;font-size:12px}
-.map-controls button.active{background:#e33b43;color:white}
-.car-icon{font-size:30px;text-shadow:0 1px 4px #000;line-height:36px;text-align:center}
+.car-icon{font-size:30px;text-shadow:0 1px 4px #000}
+.trip-pin{background:#e5ad32;color:#111;border:2px solid white;border-radius:50%;width:27px;height:27px;display:flex;align-items:center;justify-content:center;font-weight:bold;font-size:12px;box-shadow:0 2px 6px #000}
+.maplibregl-popup-content{background:#172337;color:white;border-radius:8px;font-size:12px}
+.maplibregl-popup-tip{border-top-color:#172337}
 </style>
 </head>
 <body>
 <div id="map"></div>
 <div class="map-controls">
-<button class="map-type-toggle" onclick="toggleMapTypeMenu()">MAP ▾</button>
+<button onclick="toggleMapTypeMenu()">MAP ▾</button>
 <button onclick="rotateFastTaxiMap(15)">ROTATE ↻</button>
 <button onclick="rotateFastTaxiMap(0)">NORTH ↑</button>
 <div id="mapTypeOptions" class="map-type-options">
@@ -546,443 +547,334 @@ html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 </div>
 <script>
 function initializeFastTaxiMap() {
-
-const points = ${JSON.stringify(route.map(p => [p.latitude, p.longitude]))};
+const initialPoints = ${JSON.stringify(route.map(p => [p.latitude, p.longitude]))};
 const current = ${JSON.stringify(coords ? [coords.latitude, coords.longitude] : null)};
 const pickupText = ${JSON.stringify(pickup)};
 const destinationText = ${JSON.stringify(destination)};
 const stopsText = ${JSON.stringify(stops)};
 const tomtomApiKey = ${JSON.stringify(process.env.EXPO_PUBLIC_TOMTOM_API_KEY || "")};
-const center = current || [16.8661, 96.1951];
-const map = L.map('map', {
-  rotate: true,
-  touchRotate: true,
-  shiftKeyRotate: true,
-  dragRotate: true
-}).setView(center, 18);
-window.invalidateFastTaxiMap = function() {
-  setTimeout(function() {
-    map.invalidateSize({ animate: false });
-  }, 250);
-};
-window.rotateFastTaxiMap = function(degrees) {
-  if (
-    typeof map.getBearing !== 'function' ||
-    typeof map.setBearing !== 'function'
-  ) {
-    console.warn('Fast Taxi: Rotation Plugin မရရှိပါ');
-    return;
-  }
-  const currentBearing = map.getBearing();
-  const nextBearing = degrees === 0
-    ? 0
-    : (currentBearing + degrees) % 360;
-  map.setBearing(nextBearing);
-};
+const center = current || [16.8661,96.1951];
 
-const normalLayer = L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png', {
-  maxZoom: 19,
-  attribution: '&copy; OpenStreetMap contributors',
-  updateWhenIdle: true,
-  keepBuffer: 3
-});
-
-const normalFallbackLayer = L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_nolabels/{z}/{x}/{y}.png', {
-  maxZoom: 19,
-  attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-  updateWhenIdle: true,
-  keepBuffer: 3
-});
-
-let normalTileErrors = 0;
-
-function switchToFallbackMap() {
-  if (!map.hasLayer(normalLayer)) return;
-  map.removeLayer(normalLayer);
-  normalFallbackLayer.addTo(map);
+function emptyData(){return {type:'FeatureCollection',features:[]};}
+function lineData(arr,color){
+  if(!arr || arr.length<2) return emptyData();
+  return {type:'Feature',properties:{color:color},geometry:{type:'LineString',coordinates:arr.map(p=>[p[1],p[0]])}};
 }
+const routePoints = initialPoints.slice();
 
-normalLayer.on('tileerror', function() {
-  normalTileErrors += 1;
-  if (normalTileErrors >= 3) switchToFallbackMap();
+const map = new maplibregl.Map({
+  container:'map',
+  style:'https://tiles.openfreemap.org/styles/dark',
+  center:[center[1],center[0]],
+  zoom:17,
+  pitch:0,
+  bearing:0,
+  attributionControl:true
 });
+map.addControl(new maplibregl.NavigationControl({showCompass:true}), 'bottom-left');
+map.touchZoomRotate.enableRotation();
 
-normalLayer.on('tileload', function() {
-  normalTileErrors = 0;
-});
+let carMarker=null;
+let fastTaxiCurrentPosition=current;
+let fastTaxiFollowEnabled=false;
+let tripMarkers=[];
+let tripPinsUpdateId=0;
+let fastTaxiStopsTimer=null;
+let currentMapType='normal';
+let mapReady=false;
+let pendingMapType=null;
 
-normalFallbackLayer.on('tileerror', function() {
-  console.warn('Fast Taxi: CARTO map tile could not load');
-});
+window.invalidateFastTaxiMap=function(){
+  setTimeout(()=>map.resize(),250);
+};
 
-const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom: 19,
-  attribution: 'Tiles &copy; Esri'
-});
-const transportLabelsLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom: 19,
-  attribution: 'Labels &copy; Esri'
-});
-const placeLabelsLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom: 19,
-  attribution: 'Places &copy; Esri'
-});
-const terrainLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom: 19,
-  attribution: 'Terrain &copy; Esri'
-});
-let trafficLayer = null;
-function toggleMapTypeMenu() {
+window.rotateFastTaxiMap=function(degrees){
+  if(degrees===0) map.setBearing(0);
+  else map.setBearing((map.getBearing()+degrees+360)%360);
+};
+
+window.toggleMapTypeMenu=function(){
   document.getElementById('mapTypeOptions').classList.toggle('open');
+};
+
+function addRaster(id,url,attribution){
+  if(!map.getSource(id)){
+    map.addSource(id,{type:'raster',tiles:[url],tileSize:256,attribution:attribution});
+  }
+  if(!map.getLayer(id)){
+    map.addLayer({id:id,type:'raster',source:id,layout:{visibility:'none'}});
+  }
 }
-normalLayer.addTo(map);
 
-function setMapType(type) {
-  [normalLayer, normalFallbackLayer, satelliteLayer, transportLabelsLayer, placeLabelsLayer, terrainLayer].forEach(layer => {
-    if (map.hasLayer(layer)) map.removeLayer(layer);
+function applyMapType(type){
+  currentMapType=type;
+  ['satellite','transport-labels','place-labels','terrain','traffic'].forEach(id=>{
+    if(map.getLayer(id)) map.setLayoutProperty(id,'visibility','none');
   });
-  normalTileErrors = 0;
-
-  if (trafficLayer && map.hasLayer(trafficLayer)) {
-    map.removeLayer(trafficLayer);
+  if(type==='satellite'||type==='hybrid'){
+    map.setLayoutProperty('satellite','visibility','visible');
   }
-
-  if (type === 'satellite') {
-    satelliteLayer.addTo(map);
-  } else if (type === 'hybrid') {
-    satelliteLayer.addTo(map);
-    transportLabelsLayer.addTo(map);
-    placeLabelsLayer.addTo(map);
-  } else if (type === 'terrain') {
-    terrainLayer.addTo(map);
-  } else if (type === 'traffic') {
-    normalLayer.addTo(map);
-    if (!tomtomApiKey) {
+  if(type==='hybrid'){
+    map.setLayoutProperty('transport-labels','visibility','visible');
+    map.setLayoutProperty('place-labels','visibility','visible');
+  }
+  if(type==='terrain') map.setLayoutProperty('terrain','visibility','visible');
+  if(type==='traffic'){
+    if(!tomtomApiKey){
       alert('TomTom API Key မတွေ့ပါ။ Build Environment ကို စစ်ဆေးပါ။');
-    } else {
-      trafficLayer = L.tileLayer(
-        'https://api.tomtom.com/maps/orbis/traffic/flow/raster/tile/{z}/{x}/{y}?apiVersion=2&style=light&key=' + encodeURIComponent(tomtomApiKey),
-        {
-          maxZoom: 22,
-          opacity: 0.9,
-          attribution: 'Traffic data © TomTom'
-        }
-      );
-      trafficLayer.addTo(map);
+      applyMapType('normal');
+      return;
     }
-  } else {
-    normalLayer.addTo(map);
+    map.setLayoutProperty('traffic','visibility','visible');
   }
-
-  document.querySelectorAll('.map-controls button').forEach(button => button.classList.remove('active'));
-  document.getElementById(type).classList.add('active');
+  document.querySelectorAll('.map-controls button').forEach(b=>b.classList.remove('active'));
+  const selected=document.getElementById(type);
+  if(selected) selected.classList.add('active');
   document.getElementById('mapTypeOptions').classList.remove('open');
 }
-
-let routeLine = L.polyline(points, {
-  color: '#258BFF',
-  weight: 5,
-  opacity: 0.95
-}).addTo(map);
-
-window.updateFastTaxiRoute = function(lat, lng) {
-  const next = [lat, lng];
-  const routePoints = routeLine.getLatLngs();
-  const last = routePoints.length ? routePoints[routePoints.length - 1] : null;
-
-  if (!last || last.lat !== lat || last.lng !== lng) {
-    routeLine.addLatLng(next);
-  }
-};
-const carIcon = L.divIcon({
-  className: 'car-icon',
-  html: '🚕',
-  iconSize: [38, 38],
-  iconAnchor: [19, 19]
-});
-let carMarker = null;
-let fastTaxiFollowEnabled = false;
-
-window.setFastTaxiFollow = function(enabled) {
-  fastTaxiFollowEnabled = !!enabled;
-  if (fastTaxiFollowEnabled && carMarker) {
-    map.setView(carMarker.getLatLng(), 18, {animate: true});
-  }
+window.setMapType=function(type){
+  if(!mapReady){pendingMapType=type;return;}
+  applyMapType(type);
 };
 
-if (current) {
-  carMarker = L.marker(current, {icon: carIcon})
-    .addTo(map)
-    .bindPopup('Fast Taxi - လက်ရှိ GPS');
+function setGeoJSON(id,data){
+  const source=map.getSource(id);
+  if(source) source.setData(data);
 }
 
-window.updateFastTaxiLocation = function(lat, lng) {
-  const next = [lat, lng];
-  if (!carMarker) {
-    carMarker = L.marker(next, {icon: carIcon})
-      .addTo(map)
-      .bindPopup('Fast Taxi - လက်ရှိ GPS');
-  } else {
-    carMarker.setLatLng(next);
-  }
-  if (fastTaxiFollowEnabled) {
-    map.setView(next, 18, {animate: true});
+window.updateFastTaxiRoute=function(lat,lng){
+  const next=[Number(lat),Number(lng)];
+  if(!Number.isFinite(next[0])||!Number.isFinite(next[1])) return;
+  const last=routePoints.length?routePoints[routePoints.length-1]:null;
+  if(!last||last[0]!==next[0]||last[1]!==next[1]) routePoints.push(next);
+  if(mapReady) setGeoJSON('live-route',lineData(routePoints,'#258BFF'));
+};
+
+window.setFastTaxiFollow=function(enabled){
+  fastTaxiFollowEnabled=!!enabled;
+  if(fastTaxiFollowEnabled&&carMarker){
+    map.easeTo({center:carMarker.getLngLat(),zoom:18,duration:400});
   }
 };
 
-window.fitFastTaxiRoute = function() {
-  const routePoints = routeLine.getLatLngs();
-  if (routePoints.length > 1) {
-    map.fitBounds(routeLine.getBounds(), {
-      padding: [35, 35],
-      maxZoom: 16,
-      animate: true
-    });
-  } else if (routePoints.length === 1) {
-    map.setView(routePoints[0], 16, {animate: true});
+function makeCarElement(){
+  const el=document.createElement('div');
+  el.className='car-icon';
+  el.textContent='🚕';
+  return el;
+}
+window.updateFastTaxiLocation=function(lat,lng){
+  const pos=[Number(lng),Number(lat)];
+  if(!Number.isFinite(pos[0])||!Number.isFinite(pos[1])) return;
+  const isFirstGpsPosition=!fastTaxiCurrentPosition;
+  fastTaxiCurrentPosition=[Number(lat),Number(lng)];
+  if(!carMarker){
+    carMarker=new maplibregl.Marker({element:makeCarElement(),anchor:'center'})
+      .setLngLat(pos).setPopup(new maplibregl.Popup().setText('Fast Taxi - လက်ရှိ GPS')).addTo(map);
+  }else carMarker.setLngLat(pos);
+  if(fastTaxiFollowEnabled||isFirstGpsPosition) map.easeTo({center:pos,zoom:18,duration:400});
+};
+
+window.fitFastTaxiRoute=function(){
+  if(routePoints.length>1){
+    const bounds=new maplibregl.LngLatBounds();
+    routePoints.forEach(p=>bounds.extend([p[1],p[0]]));
+    map.fitBounds(bounds,{padding:35,maxZoom:16});
+  }else if(routePoints.length===1){
+    map.easeTo({center:[routePoints[0][1],routePoints[0][0]],zoom:16});
   }
 };
 
-async function findPlace(query) {
-  if (!query || query === 'Current location') return null;
-
-  const match = query.trim().match(/^(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)$/);
-  if (match) return [Number(match[1]), Number(match[2])];
-
-  try {
-    const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=' + encodeURIComponent(query);
-    const response = await fetch(url);
-    const results = await response.json();
-    if (results.length) return [Number(results[0].lat), Number(results[0].lon)];
-  } catch (error) {
-    console.log('Place search failed');
-  }
+async function findPlace(query){
+  const placeQuery=String(query||'').trim();
+  if(!placeQuery) return null;
+  if(placeQuery==='Current location'||placeQuery.includes('လက်ရှိတည်နေရာ')) return fastTaxiCurrentPosition;
+  const match=placeQuery.match(/^(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)$/);
+  if(match) return [Number(match[1]),Number(match[2])];
+  try{
+    const url='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(placeQuery);
+    const response=await fetch(url);
+    const results=await response.json();
+    if(results.length) return [Number(results[0].lat),Number(results[0].lon)];
+  }catch(error){console.log('Place search failed');}
   return null;
 }
 
-async function getFastTaxiRoadRoute(locations) {
-  const coordinates = locations
-    .map(point => String(point[1]) + ',' + String(point[0]))
-    .join(';');
-
-  const url = 'https://router.project-osrm.org/route/v1/driving/' +
-    coordinates + '?overview=full&geometries=geojson&steps=true';
-
-  const response = await fetch(url);
-  if (!response.ok) throw new Error('Road route service unavailable');
-
-  const data = await response.json();
-  if (data.code !== 'Ok' || !data.routes || !data.routes.length) {
-    throw new Error('No driving route found');
-  }
-
-  const roadRoute = data.routes[0];
-
+async function getFastTaxiRoadRoute(locations){
+  const coordinates=locations.map(p=>String(p[1])+','+String(p[0])).join(';');
+  const url='https://router.project-osrm.org/route/v1/driving/'+coordinates+'?overview=full&geometries=geojson&steps=true';
+  const response=await fetch(url);
+  if(!response.ok) throw new Error('Road route service unavailable');
+  const data=await response.json();
+  if(data.code!=='Ok'||!data.routes||!data.routes.length) throw new Error('No driving route found');
+  const road=data.routes[0];
   return {
-    points: roadRoute.geometry.coordinates.map(point => [point[1], point[0]]),
-    distanceKm: roadRoute.distance / 1000,
-    durationSeconds: roadRoute.duration,
-    steps: roadRoute.legs.flatMap(leg => leg.steps || []),
-    legDistancesKm: roadRoute.legs.map(leg => leg.distance / 1000)
+    points:road.geometry.coordinates.map(p=>[p[1],p[0]]),
+    distanceKm:road.distance/1000,
+    durationSeconds:road.duration,
+    steps:road.legs.flatMap(leg=>leg.steps||[]),
+    legDistancesKm:road.legs.map(leg=>leg.distance/1000)
   };
 }
 
-const tripPinsLayer = L.layerGroup().addTo(map);
-const tripRouteLayer = L.layerGroup().addTo(map);
-let tripPinsUpdateId = 0;
+function addTripMarker(item,index,total){
+  const el=document.createElement('div');
+  el.className='trip-pin';
+  el.textContent=index===0?'P':(index===total-1?'D':String(index));
+  const marker=new maplibregl.Marker({element:el,anchor:'center'}).setLngLat([item.point[1],item.point[0]]);
+  marker.setPopup(new maplibregl.Popup().setText(item.label));
+  marker.addTo(map);
+  tripMarkers.push(marker);
+  return marker;
+}
 
-window.updateFastTaxiStops = async function(pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue) {
-  const updateId = ++tripPinsUpdateId;
-  const tripPoints = [];
-
-  const pickupPoint = await findPlace(pickupValue);
-  if (pickupPoint) tripPoints.push({point: pickupPoint, label: 'PICKUP / START'});
-
-  for (let i = 0; i < stopValues.length; i++) {
-    const stopPoint = await findPlace(stopValues[i]);
-    if (stopPoint) tripPoints.push({point: stopPoint, label: 'STOP ' + (i + 1)});
+window.updateFastTaxiStops=async function(pickupValue,stopValues,destinationValue,ratePerKm,baseFareValue){
+  if(!mapReady){
+    await new Promise(resolve=>map.once('load',resolve));
   }
+  const updateId=++tripPinsUpdateId;
+  const tripPoints=[];
+  const pickupPoint=await findPlace(pickupValue);
+  if(pickupPoint) tripPoints.push({point:pickupPoint,label:'PICKUP / START'});
+  for(let i=0;i<(stopValues||[]).length;i++){
+    const point=await findPlace(stopValues[i]);
+    if(point) tripPoints.push({point:point,label:'STOP '+(i+1)});
+  }
+  const dropPoint=await findPlace(destinationValue);
+  if(dropPoint) tripPoints.push({point:dropPoint,label:'DROP-OFF / DESTINATION'});
+  if(updateId!==tripPinsUpdateId) return;
 
-  const dropPoint = await findPlace(destinationValue);
-  if (dropPoint) tripPoints.push({point: dropPoint, label: 'DROP-OFF / DESTINATION'});
+  tripMarkers.forEach(m=>m.remove());
+  tripMarkers=[];
+  setGeoJSON('trip-route',emptyData());
 
-  if (updateId !== tripPinsUpdateId) return;
+  tripPoints.forEach((item,index)=>addTripMarker(item,index,tripPoints.length));
+  const locations=tripPoints.map(item=>item.point);
 
-  tripPinsLayer.clearLayers();
-  tripRouteLayer.clearLayers();
+  if(locations.length>=2){
+    try{
+      const road=await getFastTaxiRoadRoute(locations);
+      if(updateId!==tripPinsUpdateId) return;
+      setGeoJSON('trip-route',lineData(road.points,'#FFB547'));
+      window.fastTaxiPlannedDistanceKm=road.distanceKm;
+      window.fastTaxiPlannedDurationSeconds=road.durationSeconds;
+      window.fastTaxiRoadSteps=road.steps;
 
-  const tripMarkers = [];
-  tripPoints.forEach(item => {
-    const marker = L.marker(item.point).addTo(tripPinsLayer).bindPopup(item.label);
-    tripMarkers.push(marker);
-  });
-
-  const locations = tripPoints.map(item => item.point);
-
-  if (locations.length >= 2) {
-    try {
-      const roadRoute = await getFastTaxiRoadRoute(locations);
-      if (updateId !== tripPinsUpdateId) return;
-
-      L.polyline(roadRoute.points, {
-        color: '#FFB547',
-        weight: 5,
-        opacity: 0.95
-      }).addTo(tripRouteLayer);
-
-      window.fastTaxiPlannedDistanceKm = roadRoute.distanceKm;
-      window.fastTaxiPlannedDurationSeconds = roadRoute.durationSeconds;
-      window.fastTaxiRoadSteps = roadRoute.steps;
-
-      const fareRate = Number.isFinite(Number(ratePerKm)) ? Number(ratePerKm) : 1000;
-      const startingFare = Number.isFinite(Number(baseFareValue)) ? Number(baseFareValue) : 5000;
-      let cumulativeDistanceKm = 0;
-
-      tripMarkers.forEach((marker, index) => {
-        if (index === 0) {
-          marker.setPopupContent(
-            'PICKUP / START<br>အခြေခံခ: ' +
-            startingFare.toLocaleString() + ' ကျပ်'
-          );
+      const rate=Number.isFinite(Number(ratePerKm))?Number(ratePerKm):1000;
+      const base=Number.isFinite(Number(baseFareValue))?Number(baseFareValue):5000;
+      let cumulative=0;
+      tripMarkers.forEach((marker,index)=>{
+        if(index===0){
+          marker.setPopup(new maplibregl.Popup().setHTML('PICKUP / START<br>အခြေခံခ: '+base.toLocaleString()+' ကျပ်'));
           return;
         }
-
-        const legKm = roadRoute.legDistancesKm[index - 1] || 0;
-        cumulativeDistanceKm += legKm;
-
-        const legFare = Math.round(legKm * fareRate);
-        const cumulativeFare = Math.round(startingFare + cumulativeDistanceKm * fareRate);
-
-        marker.setPopupContent(
-          tripPoints[index].label +
-          '<br>ယခင်မှတ်တိုင်မှ: ' + legKm.toFixed(2) + ' KM' +
-          '<br>ဒီအပိုင်းခ: ' + legFare.toLocaleString() + ' ကျပ်' +
-          '<br>စုစုပေါင်းခ: ' + cumulativeFare.toLocaleString() + ' ကျပ်'
-        );
+        const leg=road.legDistancesKm[index-1]||0;
+        cumulative+=leg;
+        const legFare=Math.round(leg*rate);
+        const total=Math.round(base+cumulative*rate);
+        marker.setPopup(new maplibregl.Popup().setHTML(
+          tripPoints[index].label+
+          '<br>ယခင်မှတ်တိုင်မှ: '+leg.toFixed(2)+' KM'+
+          '<br>ဒီအပိုင်းခ: '+legFare.toLocaleString()+' ကျပ်'+
+          '<br>စုစုပေါင်းခ: '+total.toLocaleString()+' ကျပ်'
+        ));
       });
-
-      if (!current) {
-        map.fitBounds(L.latLngBounds(roadRoute.points), {padding: [35, 35]});
+      if(!fastTaxiCurrentPosition){
+        const bounds=new maplibregl.LngLatBounds();
+        road.points.forEach(p=>bounds.extend([p[1],p[0]]));
+        map.fitBounds(bounds,{padding:35});
       }
-    } catch (error) {
-      if (updateId !== tripPinsUpdateId) return;
-
+    }catch(error){
+      if(updateId!==tripPinsUpdateId) return;
       console.log('Road route failed; showing straight route');
-      window.fastTaxiPlannedDistanceKm = 0;
-      window.fastTaxiPlannedDurationSeconds = 0;
-      window.fastTaxiRoadSteps = [];
-
-      L.polyline(locations, {
-        color: '#FFB547',
-        weight: 4,
-        dashArray: '8, 8'
-      }).addTo(tripRouteLayer);
-
-      if (!current) {
-        map.fitBounds(L.latLngBounds(locations), {padding: [35, 35]});
+      window.fastTaxiPlannedDistanceKm=0;
+      window.fastTaxiPlannedDurationSeconds=0;
+      window.fastTaxiRoadSteps=[];
+      setGeoJSON('trip-route',lineData(locations,'#FFB547'));
+      if(!fastTaxiCurrentPosition){
+        const bounds=new maplibregl.LngLatBounds();
+        locations.forEach(p=>bounds.extend([p[1],p[0]]));
+        map.fitBounds(bounds,{padding:35});
       }
     }
-  } else if (locations.length === 1 && !current) {
-    map.setView(locations[0], 18);
+  }else if(locations.length===1&&!current){
+    map.easeTo({center:[locations[0][1],locations[0][0]],zoom:18});
   }
 };
 
-let fastTaxiStopsTimer = null;
-
-window.prepareFastTaxiReceipt = async function(pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue) {
-  try {
-    if (fastTaxiStopsTimer) {
-      clearTimeout(fastTaxiStopsTimer);
-      fastTaxiStopsTimer = null;
-    }
-
-    await window.updateFastTaxiStops(
-      pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue
-    );
-
-    map.invalidateSize({ animate: false });
-    const receiptGroup = L.featureGroup([tripPinsLayer, tripRouteLayer]);
-    const bounds = receiptGroup.getBounds();
-
-    if (bounds.isValid()) {
-      map.fitBounds(bounds, {
-        padding: [45, 45], maxZoom: 16, animate: false
-      });
-    }
-
-    setTimeout(function() {
-      map.invalidateSize({ animate: false });
-      window.ReactNativeWebView?.postMessage(JSON.stringify({
-        type: 'RECEIPT_MAP_READY'
-      }));
-    }, 500);
-  } catch (error) {
-    window.ReactNativeWebView?.postMessage(JSON.stringify({
-      type: 'RECEIPT_MAP_ERROR', message: String(error)
-    }));
+window.prepareFastTaxiReceipt=async function(pickupValue,stopValues,destinationValue,ratePerKm,baseFareValue){
+  try{
+    await window.updateFastTaxiStops(pickupValue,stopValues,destinationValue,ratePerKm,baseFareValue);
+    map.resize();
+    const bounds=new maplibregl.LngLatBounds();
+    let hasBounds=false;
+    tripMarkers.forEach(marker=>{bounds.extend(marker.getLngLat());hasBounds=true;});
+    if(hasBounds) map.fitBounds(bounds,{padding:45,maxZoom:16,duration:0});
+    setTimeout(()=>{
+      map.resize();
+      window.ReactNativeWebView?.postMessage(JSON.stringify({type:'RECEIPT_MAP_READY'}));
+    },700);
+  }catch(error){
+    window.ReactNativeWebView?.postMessage(JSON.stringify({type:'RECEIPT_MAP_ERROR',message:String(error)}));
   }
 };
 
-window.scheduleFastTaxiStops = function(pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue) {
-  if (fastTaxiStopsTimer) clearTimeout(fastTaxiStopsTimer);
-
-  fastTaxiStopsTimer = setTimeout(() => {
-    window.updateFastTaxiStops(
-      pickupValue,
-      stopValues,
-      destinationValue,
-      ratePerKm,
-      baseFareValue
-    );
-  }, 1000);
+window.scheduleFastTaxiStops=function(pickupValue,stopValues,destinationValue,ratePerKm,baseFareValue){
+  if(fastTaxiStopsTimer) clearTimeout(fastTaxiStopsTimer);
+  fastTaxiStopsTimer=setTimeout(()=>{
+    window.updateFastTaxiStops(pickupValue,stopValues,destinationValue,ratePerKm,baseFareValue);
+  },1000);
 };
 
-window.updateFastTaxiStops(pickupText, stopsText, destinationText);
+map.on('load',function(){
+  mapReady=true;
+  map.addSource('live-route',{type:'geojson',data:lineData(routePoints,'#258BFF')});
+  map.addLayer({id:'live-route-line',type:'line',source:'live-route',paint:{'line-color':'#258BFF','line-width':5,'line-opacity':0.95}});
+  map.addSource('trip-route',{type:'geojson',data:emptyData()});
+  map.addLayer({id:'trip-route-line',type:'line',source:'trip-route',paint:{'line-color':'#FFB547','line-width':5,'line-opacity':0.95,'line-dasharray':[1,0]}});
+  addRaster('satellite','https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}','Tiles © Esri');
+  addRaster('transport-labels','https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}','Labels © Esri');
+  addRaster('place-labels','https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}','Places © Esri');
+  addRaster('terrain','https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}','Terrain © Esri');
+  if(tomtomApiKey){
+    addRaster('traffic','https://api.tomtom.com/maps/orbis/traffic/flow/raster/tile/{z}/{x}/{y}?apiVersion=2&style=light&key='+encodeURIComponent(tomtomApiKey),'Traffic © TomTom');
+  }
+  if(pendingMapType){
+    const requestedType=pendingMapType;
+    pendingMapType=null;
+    applyMapType(requestedType);
+  }
+  if(current) window.updateFastTaxiLocation(current[0],current[1]);
+  if(routePoints.length>1) setGeoJSON('live-route',lineData(routePoints,'#258BFF'));
+  window.updateFastTaxiStops(pickupText,stopsText,destinationText);
+  window.ReactNativeWebView?.postMessage(JSON.stringify({type:'MAP_READY',rotation:true}));
+});
 
-const rotationAvailable =
-  typeof map.setBearing === 'function' &&
-  typeof map.getBearing === 'function';
-
-window.ReactNativeWebView?.postMessage(JSON.stringify({
-  type: 'MAP_READY',
-  rotation: rotationAvailable
-}));
-
+map.on('error',function(event){
+  console.log('MapLibre error',event.error||event);
+});
+map.on('webglcontextlost',function(){
+  window.ReactNativeWebView?.postMessage(JSON.stringify({type:'MAP_ERROR',message:'Map WebGL context lost'}));
+});
 }
 
-function loadFastTaxiScript(urls, callback, index = 0) {
-  if (index >= urls.length) {
-    callback(false);
-    return;
-  }
-  const script = document.createElement('script');
-  script.src = urls[index];
-  script.onload = () => callback(true);
-  script.onerror = () => {
-    script.remove();
-    loadFastTaxiScript(urls, callback, index + 1);
-  };
+function loadFastTaxiScript(urls,callback,index=0){
+  if(index>=urls.length){callback(false);return;}
+  const script=document.createElement('script');
+  script.src=urls[index];
+  script.onload=()=>callback(true);
+  script.onerror=()=>{script.remove();loadFastTaxiScript(urls,callback,index+1);};
   document.head.appendChild(script);
 }
-
 loadFastTaxiScript([
-  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
-], function(leafletLoaded) {
-  if (!leafletLoaded) {
-    window.ReactNativeWebView?.postMessage(JSON.stringify({
-      type: 'MAP_ERROR',
-      message: 'Leaflet CDN နှစ်ခုလုံး ချိတ်ဆက်မရပါ'
-    }));
+  'https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.2/dist/maplibre-gl.js',
+  'https://unpkg.com/maplibre-gl@5.6.2/dist/maplibre-gl.js'
+],function(loaded){
+  if(!loaded){
+    window.ReactNativeWebView?.postMessage(JSON.stringify({type:'MAP_ERROR',message:'MapLibre CDN ချိတ်ဆက်မရပါ'}));
     return;
   }
-
-  loadFastTaxiScript([
-    'https://cdn.jsdelivr.net/npm/@tomickigrzegorz/leaflet-rotate@0.3.0/dist/leaflet-rotate.umd.min.js',
-    'https://unpkg.com/@tomickigrzegorz/leaflet-rotate@0.3.0/dist/leaflet-rotate.umd.min.js'
-  ], function() {
-    initializeFastTaxiMap();
-  });
+  initializeFastTaxiMap();
 });
 </script>
 </body>
