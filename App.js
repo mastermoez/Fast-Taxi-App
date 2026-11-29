@@ -170,6 +170,10 @@ export default function App() {
   const [tripStarted, setTripStarted] = useState("");
   const lastGpsPoint = useRef(null);
   const lastGpsTimestamp = useRef(null);
+  const pendingDistanceKm = useRef(0);
+  const movingReadings = useRef(0);
+  const gpsPoorReadings = useRef(0);
+  const gpsGoodReadings = useRef(0);
 
   useEffect(() => {
     if (!mapReady || !coords) return;
@@ -345,63 +349,108 @@ export default function App() {
 
         setGpsStatus("GPS ခြေရာခံနေသည်...");
         subscription = await Location.watchPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-          timeInterval: 3000,
-          distanceInterval: 5
+          accuracy: Location.Accuracy.High,
+          timeInterval: 2000,
+          distanceInterval: 2
         }, pos => {
           if (cancelled) return;
           const accuracy = pos.coords.accuracy;
-          if (accuracy == null || accuracy > 25) {
+        if (accuracy == null || accuracy > 30) {
+          gpsPoorReadings.current += 1;
+          if (gpsPoorReadings.current >= 5) {
+            gpsGoodReadings.current = 0;
             setCurrentSpeed(0);
             setGpsStatus("GPS တိကျမှုနည်းနေသည်");
+          }
+          return;
+        }
+
+        gpsPoorReadings.current = 0;
+        gpsGoodReadings.current += 1;
+
+        const point = {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude
+        };
+        const gpsTimestamp = pos.timestamp || Date.now();
+        const previous = lastGpsPoint.current;
+        const previousTimestamp = lastGpsTimestamp.current;
+        const rawSpeed = pos.coords.speed;
+        const validSpeed = rawSpeed != null &&
+          Number.isFinite(rawSpeed) && rawSpeed >= 0;
+
+        setCurrentSpeed(validSpeed ? Math.round(rawSpeed * 3.6) : 0);
+
+        if (!previous) {
+          lastGpsPoint.current = point;
+          lastGpsTimestamp.current = gpsTimestamp;
+          setPickup(`${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`);
+        } else {
+          const segment = distanceBetweenKm(previous, point);
+          const elapsedSeconds = previousTimestamp
+            ? (gpsTimestamp - previousTimestamp) / 1000
+            : 0;
+          const impliedSpeed = elapsedSeconds > 0
+            ? (segment / elapsedSeconds) * 3600
+            : Infinity;
+
+          if (segment > 0.5 || impliedSpeed > 120 || elapsedSeconds <= 0) {
+            pendingDistanceKm.current = 0;
+            movingReadings.current = 0;
+            lastGpsPoint.current = point;
+            lastGpsTimestamp.current = gpsTimestamp;
+            setGpsStatus("GPS တည်နေရာခုန်မှုကို ပယ်ချထားသည်");
             return;
           }
 
-          const point = {
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude
-          };
-          const gpsTimestamp = pos.timestamp || Date.now();
-          const previous = lastGpsPoint.current;
-          const previousTimestamp = lastGpsTimestamp.current;
+          lastGpsPoint.current = point;
+          lastGpsTimestamp.current = gpsTimestamp;
 
-          const rawSpeed = pos.coords.speed;
-          const validSpeed = rawSpeed != null && Number.isFinite(rawSpeed) && rawSpeed >= 0;
-          setCurrentSpeed(validSpeed ? Math.round(rawSpeed * 3.6) : 0);
+          const deviceSpeedEvidence =
+            accuracy <= 15 &&
+            validSpeed &&
+            rawSpeed >= 0.8 &&
+            elapsedSeconds >= 1 &&
+            impliedSpeed >= 2.5 &&
+            impliedSpeed <= 80;
 
-          if (!previous) {
-            lastGpsPoint.current = point;
-            lastGpsTimestamp.current = gpsTimestamp;
-            setPickup(`${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`);
+          const gpsSpeedFallback =
+            accuracy <= 15 &&
+            (!validSpeed || rawSpeed <= 0.5) &&
+            elapsedSeconds >= 1 &&
+            impliedSpeed >= 6 &&
+            impliedSpeed <= 80;
+
+          const speedEvidence = deviceSpeedEvidence || gpsSpeedFallback;
+
+          if (speedEvidence) {
+            movingReadings.current += 1;
+            pendingDistanceKm.current += segment;
+
+            const requiredReadings = deviceSpeedEvidence ? 2 : 4;
+            const requiredDistanceKm = deviceSpeedEvidence ? 0.003 : 0.012;
+
+            if (movingReadings.current >= requiredReadings &&
+                pendingDistanceKm.current >= requiredDistanceKm) {
+              const confirmedDistance = pendingDistanceKm.current;
+              pendingDistanceKm.current = 0;
+              setDistance(old =>
+                ((Number(old) || 0) + confirmedDistance).toFixed(4)
+              );
+            }
           } else {
-            const segment = distanceBetweenKm(previous, point);
-            const elapsedSeconds = previousTimestamp
-              ? (gpsTimestamp - previousTimestamp) / 1000
-              : 0;
-            const impliedSpeed = elapsedSeconds > 0
-              ? (segment / elapsedSeconds) * 3600
-              : Infinity;
-
-            if (segment > 0.5 || impliedSpeed > 120 || elapsedSeconds <= 0) {
-              setGpsStatus("GPS တည်နေရာခုန်မှုကို ပယ်ချထားသည်");
-              return;
-            }
-
-            lastGpsPoint.current = point;
-            lastGpsTimestamp.current = gpsTimestamp;
-
-            const speedIsValid = validSpeed && rawSpeed >= 1.2;
-            const impliedSpeedIsValid = elapsedSeconds >= 1 &&
-              impliedSpeed >= 5 && impliedSpeed <= 120;
-
-            if (segment >= 0.008 && (speedIsValid || impliedSpeedIsValid)) {
-              setDistance(old => ((Number(old) || 0) + segment).toFixed(4));
-            }
+            movingReadings.current = 0;
+            pendingDistanceKm.current = 0;
           }
+        }
 
-          setCoords(point);
-          setRoute(old => [...old, point]);
+        setCoords(point);
+        setRoute(old => [...old, point]);
+        if (gpsGoodReadings.current >= 2) {
           setGpsStatus("GPS ချိတ်ဆက်ထားသည်");
+        } else {
+          setGpsStatus("GPS အချက်အလက်စစ်ဆေးနေသည်...");
+        }
         });
       } catch (error) {
         if (!cancelled) {
@@ -430,7 +479,7 @@ export default function App() {
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'"/>
 <style>
 html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 .leaflet-container{background:#111827}
@@ -447,6 +496,8 @@ html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 <div id="map"></div>
 <div class="map-controls">
 <button class="map-type-toggle" onclick="toggleMapTypeMenu()">MAP ▾</button>
+<button onclick="rotateFastTaxiMap(15)">ROTATE ↻</button>
+<button onclick="rotateFastTaxiMap(0)">NORTH ↑</button>
 <div id="mapTypeOptions" class="map-type-options">
 <button id="normal" class="active" onclick="setMapType('normal')">NORMAL</button>
 <button id="satellite" onclick="setMapType('satellite')">SATELLITE</button>
@@ -455,7 +506,8 @@ html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 <button id="traffic" onclick="setMapType('traffic')">TRAFFIC</button>
 </div>
 </div>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tomickigrzegorz/leaflet-rotate@0.3.0/dist/leaflet-rotate.umd.min.js"></script>
 <script>
 const points = ${JSON.stringify(route.map(p => [p.latitude, p.longitude]))};
 const current = ${JSON.stringify(coords ? [coords.latitude, coords.longitude] : null)};
@@ -464,11 +516,51 @@ const destinationText = ${JSON.stringify(destination)};
 const stopsText = ${JSON.stringify(stops)};
 const tomtomApiKey = ${JSON.stringify(process.env.EXPO_PUBLIC_TOMTOM_API_KEY || "")};
 const center = current || [16.8661, 96.1951];
-const map = L.map('map').setView(center, 18);
+const map = L.map('map', {
+  rotate: true,
+  touchRotate: true,
+  shiftKeyRotate: true,
+  dragRotate: true
+}).setView(center, 18);
+window.rotateFastTaxiMap = function(degrees) {
+  if (
+    typeof map.getBearing !== 'function' ||
+    typeof map.setBearing !== 'function'
+  ) {
+    console.warn('Fast Taxi: Rotation Plugin မရရှိပါ');
+    return;
+  }
+  const currentBearing = map.getBearing();
+  const nextBearing = degrees === 0
+    ? 0
+    : (currentBearing + degrees) % 360;
+  map.setBearing(nextBearing);
+};
 
 const normalLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19,
-  attribution: '&copy; OpenStreetMap contributors'
+  attribution: '&copy; OpenStreetMap contributors',
+  updateWhenIdle: true,
+  keepBuffer: 3
+});
+
+const normalFallbackLayer = L.tileLayer('https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+  updateWhenIdle: true,
+  keepBuffer: 3
+});
+
+let normalTileErrors = 0;
+normalLayer.on('tileerror', function() {
+  normalTileErrors += 1;
+  if (normalTileErrors >= 3 && map.hasLayer(normalLayer)) {
+    map.removeLayer(normalLayer);
+    normalFallbackLayer.addTo(map);
+  }
+});
+normalLayer.on('tileload', function() {
+  normalTileErrors = 0;
 });
 const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
   maxZoom: 19,
@@ -493,9 +585,10 @@ function toggleMapTypeMenu() {
 normalLayer.addTo(map);
 
 function setMapType(type) {
-  [normalLayer, satelliteLayer, transportLabelsLayer, placeLabelsLayer, terrainLayer].forEach(layer => {
+  [normalLayer, normalFallbackLayer, satelliteLayer, transportLabelsLayer, placeLabelsLayer, terrainLayer].forEach(layer => {
     if (map.hasLayer(layer)) map.removeLayer(layer);
   });
+  normalTileErrors = 0;
 
   if (trafficLayer && map.hasLayer(trafficLayer)) {
     map.removeLayer(trafficLayer);
@@ -758,6 +851,19 @@ window.scheduleFastTaxiStops = function(pickupValue, stopValues, destinationValu
 };
 
 window.updateFastTaxiStops(pickupText, stopsText, destinationText);
+
+if (typeof map.setBearing === 'function' &&
+    typeof map.getBearing === 'function') {
+  window.ReactNativeWebView?.postMessage(JSON.stringify({
+    type: 'MAP_READY',
+    rotation: true
+  }));
+} else {
+  window.ReactNativeWebView?.postMessage(JSON.stringify({
+    type: 'MAP_ERROR',
+    message: 'Rotation Plugin မရရှိပါ'
+  }));
+}
 </script>
 </body>
 </html>`, []);
@@ -819,6 +925,10 @@ window.updateFastTaxiStops(pickupText, stopsText, destinationText);
     setDistance("0");
     lastGpsPoint.current = null;
     lastGpsTimestamp.current = null;
+    pendingDistanceKm.current = 0;
+    movingReadings.current = 0;
+    gpsPoorReadings.current = 0;
+    gpsGoodReadings.current = 0;
     setCurrentSpeed(0);
     setActiveTrip(true);
     mapWebViewRef.current?.injectJavaScript(
@@ -1753,8 +1863,29 @@ async function saveDriverProfile() {
             source={{ html: mapHtml }}
             javaScriptEnabled
             domStorageEnabled
-            onLoadEnd={() => {
-              setMapReady(true);
+            onMessage={(event) => {
+              try {
+                const message = JSON.parse(event.nativeEvent.data);
+                if (message.type === "MAP_READY") {
+                  setMapReady(true);
+                  console.log("Fast Taxi Map Ready. Rotation:", message.rotation);
+                } else if (message.type === "MAP_ERROR") {
+                  setMapReady(false);
+                  console.warn("Fast Taxi Map:", message.message);
+                }
+              } catch (error) {
+                console.warn("Map message error:", error);
+              }
+            }}
+            onError={(event) => {
+              setMapReady(false);
+              setGpsStatus("မြေပုံချိတ်ဆက်မှု အမှား");
+              console.warn("Fast Taxi Map WebView error:", event.nativeEvent?.description);
+            }}
+            onHttpError={(event) => {
+              console.warn("Fast Taxi Map HTTP error:", event.nativeEvent?.statusCode);
+            }}
+            onLoad={() => {
               if (coords) {
                 mapWebViewRef.current?.injectJavaScript(
                   `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); window.updateFastTaxiRoute(${coords.latitude}, ${coords.longitude}); true;`
