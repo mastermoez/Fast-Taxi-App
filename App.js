@@ -569,7 +569,8 @@ const map = new maplibregl.Map({
   zoom:17,
   pitch:0,
   bearing:0,
-  attributionControl:true
+  attributionControl:true,
+  preserveDrawingBuffer:true
 });
 map.addControl(new maplibregl.NavigationControl({showCompass:true}), 'bottom-left');
 map.touchZoomRotate.enableRotation();
@@ -806,14 +807,31 @@ window.prepareFastTaxiReceipt=async function(pickupValue,stopValues,destinationV
   try{
     await window.updateFastTaxiStops(pickupValue,stopValues,destinationValue,ratePerKm,baseFareValue);
     map.resize();
+
     const bounds=new maplibregl.LngLatBounds();
     let hasBounds=false;
-    tripMarkers.forEach(marker=>{bounds.extend(marker.getLngLat());hasBounds=true;});
+    tripMarkers.forEach(marker=>{
+      bounds.extend(marker.getLngLat());
+      hasBounds=true;
+    });
     if(hasBounds) map.fitBounds(bounds,{padding:45,maxZoom:16,duration:0});
-    setTimeout(()=>{
-      map.resize();
-      window.ReactNativeWebView?.postMessage(JSON.stringify({type:'RECEIPT_MAP_READY'}));
-    },700);
+
+    await new Promise(resolve=>{
+      let finished=false;
+      const finish=()=>{
+        if(finished) return;
+        finished=true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer=setTimeout(finish,12000);
+      map.once('idle',finish);
+      map.triggerRepaint();
+    });
+
+    await new Promise(resolve=>setTimeout(resolve,400));
+    map.resize();
+    window.ReactNativeWebView?.postMessage(JSON.stringify({type:'RECEIPT_MAP_READY'}));
   }catch(error){
     window.ReactNativeWebView?.postMessage(JSON.stringify({type:'RECEIPT_MAP_ERROR',message:String(error)}));
   }
