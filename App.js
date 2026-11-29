@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   SafeAreaView, ScrollView, View, Text, TextInput, Pressable, Switch, Image,
-  StyleSheet, StatusBar, Alert, KeyboardAvoidingView, Platform
+  StyleSheet, StatusBar, Alert, KeyboardAvoidingView, Platform, Vibration
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
+import * as Print from "expo-print";
+import * as Sharing from "expo-sharing";
+import { captureRef } from "react-native-view-shot";
+import { File, Directory, Paths } from "expo-file-system";
+
 import { WebView } from "react-native-webview";
 import { supabase } from "./supabase";
 
@@ -62,11 +67,31 @@ function Field({ label, value, onChangeText, keyboardType = "default", placehold
       style={s.input} />
   </View>;
 }
+let fastTaxiButtonVibrationEnabled = true;
+
+function fastTaxiVibrate(type = "tap") {
+  if (!fastTaxiButtonVibrationEnabled) return;
+
+  const patterns = {
+    tap: 20,
+    success: [0, 50, 80, 50],
+    error: [0, 120, 70, 120]
+  };
+
+  Vibration.vibrate(patterns[type] || patterns.tap);
+}
+
 function Action({ title, onPress, secondary = false, danger = false }) {
-  return <Pressable onPress={onPress} style={[s.action, secondary && s.secondary, danger && s.danger]}>
+  const handlePress = () => {
+    fastTaxiVibrate("tap");
+    if (onPress) onPress();
+  };
+
+  return <Pressable onPress={handlePress} style={[s.action, secondary && s.secondary, danger && s.danger]}>
     <Text style={[s.actionText, secondary && s.secondaryText]}>{title}</Text>
   </Pressable>;
 }
+
 function Section({ title, children }) {
   return <View style={s.card}><Text style={s.sectionTitle}>{title}</Text>{children}</View>;
 }
@@ -83,6 +108,10 @@ export default function App() {
   const [notifyAnnouncement, setNotifyAnnouncement] = useState(true);
   const [notifySound, setNotifySound] = useState(true);
   const [notifyVibration, setNotifyVibration] = useState(true);
+  useEffect(() => {
+    fastTaxiButtonVibrationEnabled = notifyVibration;
+  }, [notifyVibration]);
+
   const [supportCategory, setSupportCategory] = useState("အထွေထွေ အကူအညီ");
   const [supportMessage, setSupportMessage] = useState("");
   const [supportSending, setSupportSending] = useState(false);
@@ -119,6 +148,7 @@ export default function App() {
   const [screen, setScreen] = useState("home");
   const [moreMenuVisible, setMoreMenuVisible] = useState(false);
   const [history, setHistory] = useState([]);
+  const [selectedTrip, setSelectedTrip] = useState(null);
   const [distance, setDistance] = useState("0");
   const [currentSpeed, setCurrentSpeed] = useState(0);
   const [baseFare, setBaseFare] = useState("5000");
@@ -129,8 +159,10 @@ export default function App() {
   const [maxRate, setMaxRate] = useState("10000");
   const [pickup, setPickup] = useState("လက်ရှိတည်နေရာ");
   const [destination, setDestination] = useState("");
+  const [stops, setStops] = useState([]);
   const [coords, setCoords] = useState(null);
   const mapWebViewRef = useRef(null);
+  const mapCaptureRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
   const [route, setRoute] = useState([]);
   const [gpsStatus, setGpsStatus] = useState("GPS မစတင်ရသေးပါ");
@@ -142,9 +174,23 @@ export default function App() {
   useEffect(() => {
     if (!mapReady || !coords) return;
     mapWebViewRef.current?.injectJavaScript(
-      `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); true;`
+      `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); window.updateFastTaxiRoute(${coords.latitude}, ${coords.longitude}); true;`
     );
   }, [coords, mapReady]);
+
+  useEffect(() => {
+    if (!mapReady) return;
+    mapWebViewRef.current?.injectJavaScript(
+      `if (window.scheduleFastTaxiStops) { window.scheduleFastTaxiStops(${JSON.stringify(pickup)}, ${JSON.stringify(stops)}, ${JSON.stringify(destination)}, ${JSON.stringify(Number(rate) || 1000)}, ${JSON.stringify(Number(baseFare) || 5000)}); } true;`
+    );
+  }, [pickup, destination, stops, rate, baseFare, mapReady]);
+  useEffect(() => {
+    if (!mapReady) return;
+    mapWebViewRef.current?.injectJavaScript(
+      `if (window.setFastTaxiFollow) { window.setFastTaxiFollow(${activeTrip ? "true" : "false"}); } true;`
+    );
+  }, [activeTrip, mapReady]);
+
   useEffect(() => {
     (async () => {
       try {
@@ -304,8 +350,10 @@ export default function App() {
           distanceInterval: 5
         }, pos => {
           if (cancelled) return;
-          if (pos.coords.accuracy != null && pos.coords.accuracy > 50) {
+          const accuracy = pos.coords.accuracy;
+          if (accuracy == null || accuracy > 25) {
             setCurrentSpeed(0);
+            setGpsStatus("GPS တိကျမှုနည်းနေသည်");
             return;
           }
 
@@ -318,11 +366,8 @@ export default function App() {
           const previousTimestamp = lastGpsTimestamp.current;
 
           const rawSpeed = pos.coords.speed;
-          setCurrentSpeed(
-            rawSpeed != null && Number.isFinite(rawSpeed) && rawSpeed >= 0
-              ? Math.round(rawSpeed * 3.6)
-              : 0
-          );
+          const validSpeed = rawSpeed != null && Number.isFinite(rawSpeed) && rawSpeed >= 0;
+          setCurrentSpeed(validSpeed ? Math.round(rawSpeed * 3.6) : 0);
 
           if (!previous) {
             lastGpsPoint.current = point;
@@ -337,7 +382,7 @@ export default function App() {
               ? (segment / elapsedSeconds) * 3600
               : Infinity;
 
-            if (segment > 0.5 || impliedSpeed > 160 || elapsedSeconds <= 0) {
+            if (segment > 0.5 || impliedSpeed > 120 || elapsedSeconds <= 0) {
               setGpsStatus("GPS တည်နေရာခုန်မှုကို ပယ်ချထားသည်");
               return;
             }
@@ -345,8 +390,12 @@ export default function App() {
             lastGpsPoint.current = point;
             lastGpsTimestamp.current = gpsTimestamp;
 
-            if (segment > 0) {
-              setDistance(old => ((Number(old) || 0) + segment).toFixed(2));
+            const speedIsValid = validSpeed && rawSpeed >= 1.2;
+            const impliedSpeedIsValid = elapsedSeconds >= 1 &&
+              impliedSpeed >= 5 && impliedSpeed <= 120;
+
+            if (segment >= 0.008 && (speedIsValid || impliedSpeedIsValid)) {
+              setDistance(old => ((Number(old) || 0) + segment).toFixed(4));
             }
           }
 
@@ -368,9 +417,9 @@ export default function App() {
     };
   }, [activeTrip]);
 
-  const fareTime = tripStarted ? new Date(tripStarted) : new Date();
-  const timeSurcharge = getTimeSurcharge(fareTime);
-  const timeLabel = getTimeLabel(fareTime);
+  const fareTime = tripStarted ? new Date(tripStarted) : null;
+  const timeSurcharge = activeTrip && fareTime ? getTimeSurcharge(fareTime) : 0;
+  const timeLabel = activeTrip && fareTime ? getTimeLabel(fareTime) : "ခရီးစတင်ချိန် အပိုကြေး";
 
   const total = useMemo(() =>
     Math.max(0, Math.round((Number(baseFare) || 0) + (Number(distance) || 0) * (Number(rate) || 0) + timeSurcharge)),
@@ -385,7 +434,7 @@ export default function App() {
 <style>
 html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 .leaflet-container{background:#111827}
-.map-controls{position:absolute;z-index:1000;top:10px;left:50%;transform:translateX(-50%);display:flex;gap:5px;background:#101827;padding:6px;border-radius:10px;box-shadow:0 2px 8px #0008}
+.map-controls{position:absolute;z-index:1000;top:10px;left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:5px;max-width:calc(100% - 16px);background:#101827;padding:6px;border-radius:10px;box-shadow:0 2px 8px #0008}
 .map-controls button{border:0;border-radius:7px;padding:9px 11px;background:#273449;color:white;font-weight:bold;font-size:12px}
 .map-controls button.active{background:#e33b43;color:white}
 .car-icon{font-size:30px;text-shadow:0 1px 4px #000;line-height:36px;text-align:center}
@@ -396,6 +445,8 @@ html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 <div class="map-controls">
 <button id="normal" class="active" onclick="setMapType('normal')">NORMAL</button>
 <button id="satellite" onclick="setMapType('satellite')">SATELLITE</button>
+<button id="hybrid" onclick="setMapType('hybrid')">HYBRID</button>
+<button id="terrain" onclick="setMapType('terrain')">TERRAIN</button>
 <button id="traffic" onclick="setMapType('traffic')">TRAFFIC</button>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -404,6 +455,7 @@ const points = ${JSON.stringify(route.map(p => [p.latitude, p.longitude]))};
 const current = ${JSON.stringify(coords ? [coords.latitude, coords.longitude] : null)};
 const pickupText = ${JSON.stringify(pickup)};
 const destinationText = ${JSON.stringify(destination)};
+const stopsText = ${JSON.stringify(stops)};
 const tomtomApiKey = ${JSON.stringify(process.env.EXPO_PUBLIC_TOMTOM_API_KEY || "")};
 const center = current || [16.8661, 96.1951];
 const map = L.map('map').setView(center, 18);
@@ -416,17 +468,38 @@ const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/
   maxZoom: 19,
   attribution: 'Tiles &copy; Esri'
 });
+const transportLabelsLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 19,
+  attribution: 'Labels &copy; Esri'
+});
+const placeLabelsLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 19,
+  attribution: 'Places &copy; Esri'
+});
+const terrainLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 19,
+  attribution: 'Terrain &copy; Esri'
+});
 let trafficLayer = null;
 normalLayer.addTo(map);
 
 function setMapType(type) {
-  [normalLayer, satelliteLayer].forEach(layer => {
+  [normalLayer, satelliteLayer, transportLabelsLayer, placeLabelsLayer, terrainLayer].forEach(layer => {
     if (map.hasLayer(layer)) map.removeLayer(layer);
   });
-  if (trafficLayer && map.hasLayer(trafficLayer)) map.removeLayer(trafficLayer);
+
+  if (trafficLayer && map.hasLayer(trafficLayer)) {
+    map.removeLayer(trafficLayer);
+  }
 
   if (type === 'satellite') {
     satelliteLayer.addTo(map);
+  } else if (type === 'hybrid') {
+    satelliteLayer.addTo(map);
+    transportLabelsLayer.addTo(map);
+    placeLabelsLayer.addTo(map);
+  } else if (type === 'terrain') {
+    terrainLayer.addTo(map);
   } else if (type === 'traffic') {
     normalLayer.addTo(map);
     if (!tomtomApiKey) {
@@ -450,9 +523,21 @@ function setMapType(type) {
   document.getElementById(type).classList.add('active');
 }
 
-if (points.length > 0) {
-  L.polyline(points, {color:'#27D5AA', weight:5}).addTo(map);
-}
+let routeLine = L.polyline(points, {
+  color: '#258BFF',
+  weight: 5,
+  opacity: 0.95
+}).addTo(map);
+
+window.updateFastTaxiRoute = function(lat, lng) {
+  const next = [lat, lng];
+  const routePoints = routeLine.getLatLngs();
+  const last = routePoints.length ? routePoints[routePoints.length - 1] : null;
+
+  if (!last || last.lat !== lat || last.lng !== lng) {
+    routeLine.addLatLng(next);
+  }
+};
 const carIcon = L.divIcon({
   className: 'car-icon',
   html: '🚕',
@@ -460,6 +545,14 @@ const carIcon = L.divIcon({
   iconAnchor: [19, 19]
 });
 let carMarker = null;
+let fastTaxiFollowEnabled = false;
+
+window.setFastTaxiFollow = function(enabled) {
+  fastTaxiFollowEnabled = !!enabled;
+  if (fastTaxiFollowEnabled && carMarker) {
+    map.setView(carMarker.getLatLng(), 18, {animate: true});
+  }
+};
 
 if (current) {
   carMarker = L.marker(current, {icon: carIcon})
@@ -476,7 +569,22 @@ window.updateFastTaxiLocation = function(lat, lng) {
   } else {
     carMarker.setLatLng(next);
   }
-  map.setView(next, 18, {animate: true});
+  if (fastTaxiFollowEnabled) {
+    map.setView(next, 18, {animate: true});
+  }
+};
+
+window.fitFastTaxiRoute = function() {
+  const routePoints = routeLine.getLatLngs();
+  if (routePoints.length > 1) {
+    map.fitBounds(routeLine.getBounds(), {
+      padding: [35, 35],
+      maxZoom: 16,
+      animate: true
+    });
+  } else if (routePoints.length === 1) {
+    map.setView(routePoints[0], 16, {animate: true});
+  }
 };
 
 async function findPlace(query) {
@@ -496,35 +604,153 @@ async function findPlace(query) {
   return null;
 }
 
-async function addTripPins() {
-  const pickupPoint = await findPlace(pickupText);
-  const dropPoint = await findPlace(destinationText);
-  const tripPoints = [];
+async function getFastTaxiRoadRoute(locations) {
+  const coordinates = locations
+    .map(point => String(point[1]) + ',' + String(point[0]))
+    .join(';');
 
-  if (pickupPoint) {
-    L.marker(pickupPoint).addTo(map).bindPopup('PICKUP / START');
-    tripPoints.push(pickupPoint);
+  const url = 'https://router.project-osrm.org/route/v1/driving/' +
+    coordinates + '?overview=full&geometries=geojson&steps=true';
+
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('Road route service unavailable');
+
+  const data = await response.json();
+  if (data.code !== 'Ok' || !data.routes || !data.routes.length) {
+    throw new Error('No driving route found');
   }
 
-  if (dropPoint) {
-    L.marker(dropPoint).addTo(map).bindPopup('DROP-OFF / DESTINATION');
-    tripPoints.push(dropPoint);
-  }
+  const roadRoute = data.routes[0];
 
-  if (tripPoints.length === 2) {
-    L.polyline(tripPoints, {color:'#FFB547', weight:4, dashArray:'8, 8'}).addTo(map);
-    if (!current) {
-      map.fitBounds(L.latLngBounds(tripPoints), {padding:[35,35]});
-    }
-  } else if (tripPoints.length === 1 && !current) {
-    map.setView(tripPoints[0], 18);
-  }
+  return {
+    points: roadRoute.geometry.coordinates.map(point => [point[1], point[0]]),
+    distanceKm: roadRoute.distance / 1000,
+    durationSeconds: roadRoute.duration,
+    steps: roadRoute.legs.flatMap(leg => leg.steps || []),
+    legDistancesKm: roadRoute.legs.map(leg => leg.distance / 1000)
+  };
 }
 
-addTripPins();
+const tripPinsLayer = L.layerGroup().addTo(map);
+const tripRouteLayer = L.layerGroup().addTo(map);
+let tripPinsUpdateId = 0;
+
+window.updateFastTaxiStops = async function(pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue) {
+  const updateId = ++tripPinsUpdateId;
+  const tripPoints = [];
+
+  const pickupPoint = await findPlace(pickupValue);
+  if (pickupPoint) tripPoints.push({point: pickupPoint, label: 'PICKUP / START'});
+
+  for (let i = 0; i < stopValues.length; i++) {
+    const stopPoint = await findPlace(stopValues[i]);
+    if (stopPoint) tripPoints.push({point: stopPoint, label: 'STOP ' + (i + 1)});
+  }
+
+  const dropPoint = await findPlace(destinationValue);
+  if (dropPoint) tripPoints.push({point: dropPoint, label: 'DROP-OFF / DESTINATION'});
+
+  if (updateId !== tripPinsUpdateId) return;
+
+  tripPinsLayer.clearLayers();
+  tripRouteLayer.clearLayers();
+
+  const tripMarkers = [];
+  tripPoints.forEach(item => {
+    const marker = L.marker(item.point).addTo(tripPinsLayer).bindPopup(item.label);
+    tripMarkers.push(marker);
+  });
+
+  const locations = tripPoints.map(item => item.point);
+
+  if (locations.length >= 2) {
+    try {
+      const roadRoute = await getFastTaxiRoadRoute(locations);
+      if (updateId !== tripPinsUpdateId) return;
+
+      L.polyline(roadRoute.points, {
+        color: '#FFB547',
+        weight: 5,
+        opacity: 0.95
+      }).addTo(tripRouteLayer);
+
+      window.fastTaxiPlannedDistanceKm = roadRoute.distanceKm;
+      window.fastTaxiPlannedDurationSeconds = roadRoute.durationSeconds;
+      window.fastTaxiRoadSteps = roadRoute.steps;
+
+      const fareRate = Number.isFinite(Number(ratePerKm)) ? Number(ratePerKm) : 1000;
+      const startingFare = Number.isFinite(Number(baseFareValue)) ? Number(baseFareValue) : 5000;
+      let cumulativeDistanceKm = 0;
+
+      tripMarkers.forEach((marker, index) => {
+        if (index === 0) {
+          marker.setPopupContent(
+            'PICKUP / START<br>အခြေခံခ: ' +
+            startingFare.toLocaleString() + ' ကျပ်'
+          );
+          return;
+        }
+
+        const legKm = roadRoute.legDistancesKm[index - 1] || 0;
+        cumulativeDistanceKm += legKm;
+
+        const legFare = Math.round(legKm * fareRate);
+        const cumulativeFare = Math.round(startingFare + cumulativeDistanceKm * fareRate);
+
+        marker.setPopupContent(
+          tripPoints[index].label +
+          '<br>ယခင်မှတ်တိုင်မှ: ' + legKm.toFixed(2) + ' KM' +
+          '<br>ဒီအပိုင်းခ: ' + legFare.toLocaleString() + ' ကျပ်' +
+          '<br>စုစုပေါင်းခ: ' + cumulativeFare.toLocaleString() + ' ကျပ်'
+        );
+      });
+
+      if (!current) {
+        map.fitBounds(L.latLngBounds(roadRoute.points), {padding: [35, 35]});
+      }
+    } catch (error) {
+      if (updateId !== tripPinsUpdateId) return;
+
+      console.log('Road route failed; showing straight route');
+      window.fastTaxiPlannedDistanceKm = 0;
+      window.fastTaxiPlannedDurationSeconds = 0;
+      window.fastTaxiRoadSteps = [];
+
+      L.polyline(locations, {
+        color: '#FFB547',
+        weight: 4,
+        dashArray: '8, 8'
+      }).addTo(tripRouteLayer);
+
+      if (!current) {
+        map.fitBounds(L.latLngBounds(locations), {padding: [35, 35]});
+      }
+    }
+  } else if (locations.length === 1 && !current) {
+    map.setView(locations[0], 18);
+  }
+};
+
+let fastTaxiStopsTimer = null;
+
+window.scheduleFastTaxiStops = function(pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue) {
+  if (fastTaxiStopsTimer) clearTimeout(fastTaxiStopsTimer);
+
+  fastTaxiStopsTimer = setTimeout(() => {
+    window.updateFastTaxiStops(
+      pickupValue,
+      stopValues,
+      destinationValue,
+      ratePerKm,
+      baseFareValue
+    );
+  }, 1000);
+};
+
+window.updateFastTaxiStops(pickupText, stopsText, destinationText);
 </script>
 </body>
-</html>`, [pickup, destination]);
+</html>`, []);
 
   async function startGPS() {
     try {
@@ -578,33 +804,163 @@ addTripPins();
   }
 
   function beginTrip() {
+    fastTaxiVibrate("success");
     setRoute([]);
     setDistance("0");
     lastGpsPoint.current = null;
     lastGpsTimestamp.current = null;
     setCurrentSpeed(0);
     setActiveTrip(true);
+    mapWebViewRef.current?.injectJavaScript(
+      "if (window.setFastTaxiFollow) { window.setFastTaxiFollow(true); } true;"
+    );
     setTripStarted(new Date().toISOString());
     setGpsStatus("ခရီးစတင်ပြီး · GPS စောင့်နေသည်");
   }
 
+  async function captureReceiptMap(recordId) {
+    if (!mapCaptureRef.current || !mapReady) {
+      throw new Error("မြေပုံကို အရင်ဖွင့်ပြီး ပြသထားပါ။");
+    }
+
+    mapWebViewRef.current?.injectJavaScript(
+      "if (window.setFastTaxiFollow) { window.setFastTaxiFollow(false); } if (window.fitFastTaxiRoute) { window.fitFastTaxiRoute(); } true;"
+    );
+
+    await new Promise(resolve => setTimeout(resolve, 1500));
+
+    const tempUri = await captureRef(mapCaptureRef, {
+      format: "jpg",
+      quality: 0.9,
+      result: "tmpfile"
+    });
+
+    const folder = new Directory(Paths.document, "FastTaxiReceipts");
+    folder.create({ idempotent: true, intermediates: true });
+
+    const savedFile = new File(folder, `receipt-map-${recordId}.jpg`);
+    if (savedFile.exists) savedFile.delete();
+
+    new File(tempUri).copy(savedFile);
+    return savedFile.uri;
+  }
+
+  async function createReceiptHtml(trip) {
+    const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, ch => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    })[ch]);
+
+    let mapHtmlImage = '<p>မြေပုံပုံ မရရှိပါ</p>';
+    if (trip.mapImageUri) {
+      const mapFile = new File(trip.mapImageUri);
+      if (mapFile.exists) {
+        const imageBase64 = await mapFile.base64();
+        mapHtmlImage = `<img src="data:image/jpeg;base64,${imageBase64}" style="width:100%;height:auto;border-radius:8px;" />`;
+      }
+    }
+
+    const stopsHtml = (trip.stops || []).map((stop, index) => {
+      const stopName = typeof stop === "string"
+        ? stop
+        : (stop?.address || stop?.name || stop?.title || "မသိရှိပါ");
+      return `<p>မှတ်တိုင် ${index + 1} - ${escapeHtml(stopName)}</p>`;
+    }).join("");
+
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+      body{font-family:Arial,sans-serif;padding:24px;color:#172033}
+      h1{color:#087bda;font-size:23px}h2{font-size:17px;margin-top:24px}
+      .row{display:flex;justify-content:space-between;border-bottom:1px solid #ddd;padding:9px 0;gap:15px}
+      .label{color:#555}.value{text-align:right;font-weight:bold}
+      .total{font-size:21px;color:#087bda;font-weight:bold;margin-top:18px}
+      img{max-width:100%}p{line-height:1.5}
+    </style></head><body>
+      <h1>FAST TAXI · ခရီးစဉ်ပြေစာ</h1>
+      <div class="row"><span class="label">ယာဉ်မောင်း</span><span class="value">${escapeHtml(trip.driver)}</span></div>
+      <div class="row"><span class="label">ယာဉ်နံပါတ်</span><span class="value">${escapeHtml(trip.carNumber)}</span></div>
+      <div class="row"><span class="label">စတင်ချိန်</span><span class="value">${escapeHtml(trip.startTime)}</span></div>
+      <div class="row"><span class="label">ပြီးဆုံးချိန်</span><span class="value">${escapeHtml(trip.endTime)}</span></div>
+      <h2>ခရီးစဉ်လမ်းကြောင်း</h2>
+      <p>စတင်နေရာ - ${escapeHtml(trip.pickup)}</p>
+      ${stopsHtml}
+      <p>ခရီးဆုံးနေရာ - ${escapeHtml(trip.destination)}</p>
+      <div class="row"><span class="label">အကွာအဝေး</span><span class="value">${Number(trip.distanceKm || 0).toFixed(3)} KM</span></div>
+      <div class="row"><span class="label">အခြေခံခ</span><span class="value">${money(trip.baseFare || 0)} ကျပ်</span></div>
+      <div class="row"><span class="label">အချိန်ပိုကြေး</span><span class="value">${money(trip.timeSurcharge || 0)} ကျပ်</span></div>
+      <div class="row"><span class="label">တစ်ကီလိုမီတာနှုန်း</span><span class="value">${money(trip.ratePerKm || 0)} ကျပ်</span></div>
+      <p class="total">စုစုပေါင်း - ${money(trip.total || 0)} ကျပ်</p>
+      <h2>GPS ခရီးစဉ်မြေပုံ</h2>${mapHtmlImage}
+    </body></html>`;
+  }
+
+  async function handleReceiptAction(trip, action) {
+    try {
+      const html = await createReceiptHtml(trip);
+      if (action === "print") {
+        await Print.printAsync({ html });
+        return;
+      }
+
+      const pdf = await Print.printToFileAsync({ html, base64: false });
+      const folder = new Directory(Paths.document, "FastTaxiReceipts");
+      folder.create({ idempotent: true, intermediates: true });
+      const savedPdf = new File(folder, `receipt-${trip.id}.pdf`);
+      if (savedPdf.exists) savedPdf.delete();
+      new File(pdf.uri).copy(savedPdf);
+
+      if (action === "share") {
+        await Sharing.shareAsync(savedPdf.uri, {
+          mimeType: "application/pdf",
+          dialogTitle: "Fast Taxi ခရီးစဉ်ပြေစာ"
+        });
+      } else {
+        Alert.alert("သိမ်းပြီးပါပြီ", `PDF Receipt ကို FastTaxiReceipts Folder ထဲ သိမ်းပြီးပါပြီ။`);
+      }
+    } catch (error) {
+      Alert.alert("Receipt မအောင်မြင်ပါ", error?.message || "PDF ပြုလုပ်ရာတွင် အမှားရှိနေပါသည်။");
+    }
+  }
+
   async function finishTrip() {
+    if (!mapCaptureRef.current || !mapReady) {
+      Alert.alert(
+        "မြေပုံကို အရင်ဖွင့်ပါ",
+        "Receipt ထဲမှာ မြေပုံပုံပါဝင်ဖို့ မြေပုံစာမျက်နှာကို အရင်ဖွင့်ပါ။",
+        [{ text: "မြေပုံဖွင့်ရန်", onPress: () => setScreen("map") }, { text: "မလုပ်တော့ပါ", style: "cancel" }]
+      );
+      return;
+    }
+
+    fastTaxiVibrate("success");
+    const tripId = String(Date.now());
+    let receiptMapUri;
+
+    try {
+      receiptMapUri = await captureReceiptMap(tripId);
+    } catch (error) {
+      fastTaxiVibrate("error");
+      Alert.alert("မြေပုံပုံ သိမ်းမရပါ", `${error?.message || "မြေပုံပုံ ဖမ်းယူမှု မအောင်မြင်ပါ"}\nခရီးစဉ် မပိတ်သေးပါ။`);
+      return;
+    }
+
     const tripEndDate = new Date();
     const tripStartDate = tripStarted ? new Date(tripStarted) : tripEndDate;
     const record = {
-      id: String(Date.now()), driver: driverName, carNumber,
-      pickup, destination: destination || "ခရီးဆုံးနေရာ မသတ်မှတ်ရသေးပါ",
+      id: tripId, driver: driverName, carNumber,
+      pickup, stops: [...stops], destination: destination || "ခရီးဆုံးနေရာ မသတ်မှတ်ရသေးပါ",
       startTime: tripStartDate.toLocaleString(),
       endTime: tripEndDate.toLocaleString(),
       startTimeISO: tripStartDate.toISOString(),
       endTimeISO: tripEndDate.toISOString(),
       distanceKm: Number(distance) || 0, baseFare: Number(baseFare) || 0, timeSurcharge,
-      ratePerKm: Number(rate) || 0, total, route, status: "Completed", syncStatus: "pending"
+      ratePerKm: Number(rate) || 0, total, route, mapImageUri: receiptMapUri, status: "Completed", syncStatus: "pending"
     };
 
     // Save locally first so trip history is not lost
     setHistory(old => [record, ...old]);
     setActiveTrip(false);
+    mapWebViewRef.current?.injectJavaScript(
+      "if (window.setFastTaxiFollow) { window.setFastTaxiFollow(false); } if (window.fitFastTaxiRoute) { window.fitFastTaxiRoute(); } true;"
+    );
     setGpsStatus("ခရီးစဉ် သိမ်းပြီးပါပြီ");
 
     try {
@@ -631,6 +987,7 @@ addTripPins();
 
       Alert.alert("ခရီးစဉ် သိမ်းပြီးပါပြီ", `စုစုပေါင်း ${money(total)} ကျပ်\nအွန်လိုင်းမှာပါ သိမ်းပြီးပါပြီ။`);
     } catch (error) {
+      fastTaxiVibrate("error");
       Alert.alert(
         "ဖုန်းထဲတွင် ခရီးစဉ် သိမ်းပြီးပါပြီ",
         `စုစုပေါင်း ${money(total)} ကျပ်\nအွန်လိုင်းမှာ မသိမ်းနိုင်ပါ။ ဖုန်းထဲမှာတော့ သိမ်းထားပါတယ်။\n${error?.message || ""}`
@@ -1228,9 +1585,11 @@ async function saveDriverProfile() {
       setCarColor(profile?.car_color || "");
       setLicenseNumber(profile?.license_number || "");
       setProfilePhotoUrl(profile?.profile_photo_url || "");
+      fastTaxiVibrate("success");
       setLoggedIn(true);
       setScreen("home");
     } catch (error) {
+      fastTaxiVibrate("error");
       Alert.alert("Login မအောင်မြင်ပါ", error.message || "Email နှင့် Password ကို စစ်ဆေးပါ။");
     }
   }
@@ -1259,6 +1618,7 @@ async function saveDriverProfile() {
 
       if (error) throw error;
 
+      fastTaxiVibrate("success");
       setAuthMode("login");
       setPassword("");
       Alert.alert(
@@ -1266,6 +1626,7 @@ async function saveDriverProfile() {
         "သင့် Email ထဲကို အတည်ပြုလင့်ခ် ပို့ထားပါတယ်။ Email ကို အတည်ပြုပြီးမှ Login ဝင်ပါ။"
       );
     } catch (error) {
+      fastTaxiVibrate("error");
       Alert.alert("Register မအောင်မြင်ပါ", error.message || "ထပ်မံကြိုးစားပါ။");
     }
   }
@@ -1306,7 +1667,7 @@ async function saveDriverProfile() {
       <View style={{flexDirection:"row", alignItems:"center", gap:12}}>
         <View style={s.online}><View style={s.onlineDot}/><Text style={s.onlineText}>DRIVER</Text></View>
         <Pressable
-          onPress={() => setMoreMenuVisible(v => !v)}
+          onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setMoreMenuVisible(v => !v); }}
           style={{paddingHorizontal:14, paddingVertical:6}}
         >
           <Text style={{color:"#FFFFFF", fontSize:28, fontWeight:"bold"}}>⋮</Text>
@@ -1324,17 +1685,17 @@ async function saveDriverProfile() {
       ["ယာဉ်မောင်းခ တွက်ရန်", "fare"],
       ["ယာဉ်မောင်းဆက်တင်များ", "settings"]
     ].map(([label, target]) => (
-      <Pressable key={target} onPress={() => {setScreen(target); setMoreMenuVisible(false);}} style={{paddingVertical:10, borderBottomWidth:1, borderBottomColor:"#26364D"}}>
+      <Pressable key={target} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen(target); setMoreMenuVisible(false); }} style={{paddingVertical:10, borderBottomWidth:1, borderBottomColor:"#26364D"}}>
         <Text style={{color:"#FFFFFF", fontSize:15}}>{label}</Text>
       </Pressable>
     ))}
     {userRole === "admin" && (
-      <Pressable onPress={() => {setScreen("admin"); setMoreMenuVisible(false);}} style={{paddingVertical:10}}>
+      <Pressable onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("admin"); setMoreMenuVisible(false); }} style={{paddingVertical:10}}>
         <Text style={{color:"#F5C451", fontSize:15}}>အုပ်ချုပ်သူစနစ်</Text>
       </Pressable>
     )}
     {["ခရီးသည် App", "ခရီးသည်ခေါ်ယူမှု", "တိုက်ရိုက်တည်နေရာ", "စာတိုပေးပို့မှု", "ငွေစာရင်းနှင့် ငွေပေးချေမှု", "အစီရင်ခံစာ"].map(label => (
-      <Pressable key={label} onPress={() => {setMoreMenuVisible(false); Alert.alert(label, "ဤအပိုင်းကို မကြာမီ ထည့်သွင်းမည်။");}} style={{paddingVertical:10, borderBottomWidth:1, borderBottomColor:"#26364D"}}>
+      <Pressable key={label} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setMoreMenuVisible(false); Alert.alert(label, "ဤအပိုင်းကို မကြာမီ ထည့်သွင်းမည်။"); }} style={{paddingVertical:10, borderBottomWidth:1, borderBottomColor:"#26364D"}}>
         <Text style={{color:"#9FB2CC", fontSize:15}}>{label} · မကြာမီ</Text>
       </Pressable>
     ))}
@@ -1345,28 +1706,21 @@ async function saveDriverProfile() {
         <View style={s.welcome}><Text style={s.welcomeSmall}>GOOD DAY,</Text><Text style={s.welcomeName}>{driverName}</Text>
           <Text style={s.welcomeCar}>Vehicle · {carNumber}</Text></View>
         <View style={s.heroCard}>
-          <Text style={s.heroLabel}>ODOMETER (ODO)</Text>
-          <Text style={s.heroAmount}>{money(odoStart + (Number(distance) || 0) * 1000)} <Text style={s.currency}>KM</Text></Text>
-          <Text style={s.heroFoot}>START ODO · {money(odoStart)} KM</Text>
+          <Text style={s.heroLabel}>FAST TAXI · FARE METER</Text>
+          <Text style={s.heroAmount}>{money(total)} <Text style={s.currency}>ကျပ်</Text></Text>
+          <Text style={s.heroFoot}>အခြေခံခ {money(baseFare)} ကျပ် · တစ်ကီလိုမီတာ {money(rate)} ကျပ်</Text>
+          <Text style={s.heroFoot}>ခရီးအကွာအဝေး · {Number(distance || 0).toFixed(3)} KM</Text>
           <View style={{marginTop:12, marginBottom:12, padding:14, backgroundColor:"#111C2D", borderRadius:12}}>
             <Text style={{color:"#8FA6C5", fontSize:12, fontWeight:"bold"}}>CURRENT SPEED</Text>
             <Text style={{color:"#2BD6A4", fontSize:30, fontWeight:"bold"}}>{currentSpeed} <Text style={{fontSize:16}}>KM/H</Text></Text>
           </View>
-          <View style={{flexDirection:"row", gap:10}}>
-            <Pressable style={[s.action,{flex:1}]} onPress={() => setOdoStart(v => Math.max(0, v - 1000))}>
-              <Text style={s.actionText}>− 1000</Text>
-            </Pressable>
-            <Pressable style={[s.action,{flex:1}]} onPress={() => setOdoStart(v => v + 1000)}>
-              <Text style={s.actionText}>+ 1000</Text>
-            </Pressable>
-          </View>
           <Action title={activeTrip ? "ခရီးပြီးဆုံး၍ သိမ်းရန်" : "ခရီးစတင်ရန်"} onPress={activeTrip ? finishTrip : beginTrip}/>
         </View>
         <View style={s.quickGrid}>
-          <Pressable style={s.quickCard} onPress={() => setScreen("map")}><Text style={s.quickIcon}>⌖</Text><Text style={s.quickTitle}>GPS Map</Text><Text style={s.quickHint}>Track location</Text></Pressable>
-          <Pressable style={s.quickCard} onPress={() => setScreen("history")}><Text style={s.quickIcon}>▤</Text><Text style={s.quickTitle}>Trip History</Text><Text style={s.quickHint}>{history.length} saved trips</Text></Pressable>
-          <Pressable style={s.quickCard} onPress={() => setScreen("fare")}><Text style={s.quickIcon}>៛</Text><Text style={s.quickTitle}>Fare Calculator</Text><Text style={s.quickHint}>Calculate fare</Text></Pressable>
-          <Pressable style={s.quickCard} onPress={() => setScreen("settings")}><Text style={s.quickIcon}>⚙</Text><Text style={s.quickTitle}>Driver Settings</Text><Text style={s.quickHint}>Profile & vehicle</Text></Pressable>
+          <Pressable style={s.quickCard} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("map"); }}><Text style={s.quickIcon}>⌖</Text><Text style={s.quickTitle}>GPS Map</Text><Text style={s.quickHint}>Track location</Text></Pressable>
+          <Pressable style={s.quickCard} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("history"); }}><Text style={s.quickIcon}>▤</Text><Text style={s.quickTitle}>Trip History</Text><Text style={s.quickHint}>{history.length} saved trips</Text></Pressable>
+          <Pressable style={s.quickCard} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("fare"); }}><Text style={s.quickIcon}>៛</Text><Text style={s.quickTitle}>Fare Calculator</Text><Text style={s.quickHint}>Calculate fare</Text></Pressable>
+          <Pressable style={s.quickCard} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("settings"); }}><Text style={s.quickIcon}>⚙</Text><Text style={s.quickTitle}>Driver Settings</Text><Text style={s.quickHint}>Profile & vehicle</Text></Pressable>
         </View>
         <Section title="နောက်ဆုံးခရီးစဉ်">
           {history.length ? <View><Text style={s.itemMain}>{history[0].pickup} → {history[0].destination}</Text><Text style={s.muted}>{history[0].endTime}</Text><Text style={s.amountSmall}>{money(history[0].total)} ကျပ်</Text></View>
@@ -1382,6 +1736,7 @@ async function saveDriverProfile() {
           {coords && <Text style={s.coords}>{coords.latitude.toFixed(6)}, {coords.longitude.toFixed(6)}</Text>}
         </Section>
         <Section title="မြေပုံ">
+          <View ref={mapCaptureRef} collapsable={false} style={{ width: "100%", backgroundColor: "#111827" }}>
           <WebView
             ref={mapWebViewRef}
             originWhitelist={["*"]}
@@ -1392,16 +1747,38 @@ async function saveDriverProfile() {
               setMapReady(true);
               if (coords) {
                 mapWebViewRef.current?.injectJavaScript(
-                  `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); true;`
+                  `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); window.updateFastTaxiRoute(${coords.latitude}, ${coords.longitude}); true;`
                 );
               }
             }}
             style={{ height: 280, width: "100%", backgroundColor: "#111827" }}
           />
+          </View>
         </Section>
         <Section title="ခရီးစဉ်အချက်အလက်">
           <Field label="ခရီးစတင်နေရာ" value={pickup} onChangeText={setPickup}/>
           <Field label="ခရီးဆုံးနေရာ" value={destination} onChangeText={setDestination} placeholder="Enter destination"/>
+          {stops.map((stop, index) => (
+            <View key={index}>
+              <Field
+                label={`မှတ်တိုင် ${index + 1}`}
+                value={stop}
+                onChangeText={value => setStops(old => old.map((item, i) => i === index ? value : item))}
+                placeholder="မှတ်တိုင်လိပ်စာ ရိုက်ထည့်ပါ"
+              />
+              <Action
+                title={`မှတ်တိုင် ${index + 1} ဖျက်ရန်`}
+                secondary
+                danger
+                onPress={() => setStops(old => old.filter((_, i) => i !== index))}
+              />
+            </View>
+          ))}
+          <Action
+            title="+ မှတ်တိုင်ထည့်ရန်"
+            secondary
+            onPress={() => setStops(old => [...old, ""])}
+          />
           <Field label="ခရီးအကွာအဝေး (ကီလိုမီတာ)" value={distance} onChangeText={setDistance} keyboardType="decimal-pad"/>
           <Text style={s.muted}>GPS points are collected when you tap Update GPS Point. Continuous background tracking is not enabled in this prototype.</Text>
         </Section>
@@ -1444,15 +1821,56 @@ async function saveDriverProfile() {
             onPress={syncPendingTrips}
           />
           {history.length === 0 ? <Text style={s.muted}>No trip history yet.</Text> : history.map((t) =>
-            <View key={t.id} style={s.historyItem}>
+            <Pressable key={t.id} style={s.historyItem} onPress={() => {
+              setSelectedTrip(t);
+              setScreen("receipt");
+            }}>
               <View style={s.historyTop}><Text style={s.itemMain}>{t.distanceKm} km trip</Text><Text style={s.amountSmall}>{money(t.total)} ကျပ်</Text></View>
               <Text style={s.muted}>{t.pickup} → {t.destination}</Text>
               <Text style={s.historyMeta}>{t.endTime} · {t.carNumber}</Text>
               <Text style={s.historyMeta}>
                 {t.syncStatus === "synced" ? "☁️ Online သိမ်းပြီး" : t.syncStatus === "pending" ? "⏳ Online မတင်ရသေး" : "အဟောင်းမှတ်တမ်း · Sync အခြေအနေမသိ"}
               </Text>
-            </View>
+              <Text style={{color:"#2BD6A4", marginTop:8, fontWeight:"bold"}}>Receipt အသေးစိတ် ကြည့်ရန် ›</Text>
+            </Pressable>
           )}
+        </Section>
+      </>}
+
+      {screen === "receipt" && selectedTrip && <>
+        <Section title="TRIP RECEIPT">
+          <Text style={s.itemMain}>FAST TAXI · ခရီးစဉ်ပြေစာ</Text>
+          <View style={s.breakdown}><Text style={s.breakLabel}>ယာဉ်မောင်း</Text><Text style={s.breakValue}>{selectedTrip.driver || "မသိရှိပါ"}</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>ယာဉ်နံပါတ်</Text><Text style={s.breakValue}>{selectedTrip.carNumber || "မသိရှိပါ"}</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>စတင်ချိန်</Text><Text style={s.breakValue}>{selectedTrip.startTime || "မသိရှိပါ"}</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>ပြီးဆုံးချိန်</Text><Text style={s.breakValue}>{selectedTrip.endTime || "မသိရှိပါ"}</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>စတင်နေရာ</Text><Text style={s.breakValue}>{selectedTrip.pickup || "မသိရှိပါ"}</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>ဆုံးနေရာ</Text><Text style={s.breakValue}>{selectedTrip.destination || "မသိရှိပါ"}</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>ခရီးအကွာအဝေး</Text><Text style={s.breakValue}>{Number(selectedTrip.distanceKm || 0).toFixed(3)} KM</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>အခြေခံခ</Text><Text style={s.breakValue}>{money(selectedTrip.baseFare || 0)} ကျပ်</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>အချိန်ပိုကြေး</Text><Text style={s.breakValue}>{money(selectedTrip.timeSurcharge || 0)} ကျပ်</Text></View>
+          <View style={s.breakdown}><Text style={s.breakLabel}>တစ်ကီလိုမီတာနှုန်း</Text><Text style={s.breakValue}>{money(selectedTrip.ratePerKm || 0)} ကျပ်</Text></View>
+          <View style={s.breakdownTotal}><Text style={s.breakTotalLabel}>TOTAL FARE</Text><Text style={s.breakTotalValue}>{money(selectedTrip.total || 0)} ကျပ်</Text></View>
+          {(selectedTrip.stops || []).map((stop, index) => (
+            <View key={`receipt-stop-${index}`} style={s.breakdown}>
+              <Text style={s.breakLabel}>အလယ်မှတ်တိုင် {index + 1}</Text>
+              <Text style={s.breakValue}>{typeof stop === "string" ? stop : (stop?.address || stop?.name || "မသိရှိပါ")}</Text>
+            </View>
+          ))}
+          {selectedTrip.mapImageUri ? (
+            <Image
+              source={{ uri: selectedTrip.mapImageUri }}
+              style={{ width: "100%", height: 220, borderRadius: 12, marginVertical: 12, backgroundColor: "#111827" }}
+              resizeMode="contain"
+            />
+          ) : (
+            <Text style={s.muted}>ဤခရီးစဉ်တွင် မြေပုံပုံ မရှိသေးပါ။</Text>
+          )}
+          <Text style={s.muted}>GPS လမ်းကြောင်းမှတ်တမ်း · {(selectedTrip.route || []).length} points</Text>
+          <Action title="PDF သိမ်းရန်" onPress={() => handleReceiptAction(selectedTrip, "save")} />
+          <Action title="PDF Share လုပ်ရန်" onPress={() => handleReceiptAction(selectedTrip, "share")} />
+          <Action title="Print ထုတ်ရန်" onPress={() => handleReceiptAction(selectedTrip, "print")} />
+          <Action title="History သို့ ပြန်သွားရန်" onPress={() => setScreen("history")}/>
         </Section>
       </>}
 
@@ -1730,7 +2148,7 @@ async function saveDriverProfile() {
           {["အထွေထွေ အကူအညီ", "ငွေပေးချေမှု ပြဿနာ", "ခရီးစဉ် ပြဿနာ", "အကောင့် ပြဿနာ", "အခြား"].map(item => (
             <Pressable
               key={item}
-              onPress={() => setSupportCategory(item)}
+              onPress={() => { fastTaxiVibrate("tap"); setSupportCategory(item); }}
               style={{
                 padding: 12,
                 marginTop: 7,
@@ -1819,7 +2237,7 @@ async function saveDriverProfile() {
         ["home","⌂","ပင်မ"],["map","⌖","တည်နေရာ"],["history","▤","ခရီးစဉ်"],["fare","៛","ယာဉ်မောင်းခ"],
         ...(userRole === "admin" ? [["admin","⚙","စီမံခန့်ခွဲမှု"]] : []),
         ["settings","⚙","အခြား"]
-      ].map(([key, icon, label]) => <Pressable key={key} style={s.navItem} onPress={() => setScreen(key)}>
+      ].map(([key, icon, label]) => <Pressable key={key} style={s.navItem} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen(key); }}>
         <Text style={[s.navIcon, screen === key && s.navActive]}>{icon}</Text>
         <Text style={[s.navLabel, screen === key && s.navActive]}>{label}</Text>
       </Pressable>)}
