@@ -201,7 +201,7 @@ export default function App() {
   const gpsGoodReadings = useRef(0);
 
   useEffect(() => {
-    if (screen !== "map") setMapReady(false);
+    if (screen !== "home") setMapReady(false);
   }, [screen]);
 
 
@@ -211,6 +211,14 @@ export default function App() {
       `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); window.updateFastTaxiRoute(${coords.latitude}, ${coords.longitude}); true;`
     );
   }, [coords, mapReady]);
+
+  useEffect(() => {
+    if (!mapReady || !route.length) return;
+    const replay = route.map(point =>
+      `window.updateFastTaxiRoute(${point.latitude}, ${point.longitude});`
+    ).join('');
+    mapWebViewRef.current?.injectJavaScript(replay + ' true;');
+  }, [route, mapReady]);
 
   useEffect(() => {
     if (!mapReady) return;
@@ -572,14 +580,14 @@ window.rotateFastTaxiMap = function(degrees) {
   map.setBearing(nextBearing);
 };
 
-const normalLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+const normalLayer = L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png', {
   maxZoom: 19,
   attribution: '&copy; OpenStreetMap contributors',
   updateWhenIdle: true,
   keepBuffer: 3
 });
 
-const normalFallbackLayer = L.tileLayer('https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', {
+const normalFallbackLayer = L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_nolabels/{z}/{x}/{y}.png', {
   maxZoom: 19,
   attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
   updateWhenIdle: true,
@@ -1185,7 +1193,7 @@ loadFastTaxiScript([
       Alert.alert(
         "မြေပုံကို အရင်ဖွင့်ပါ",
         "Receipt ထဲမှာ မြေပုံပုံပါဝင်ဖို့ မြေပုံစာမျက်နှာကို အရင်ဖွင့်ပါ။",
-        [{ text: "မြေပုံဖွင့်ရန်", onPress: () => setScreen("map") }, { text: "မလုပ်တော့ပါ", style: "cancel" }]
+        [{ text: "မြေပုံဖွင့်ရန်", onPress: () => setScreen("home") }, { text: "မလုပ်တော့ပါ", style: "cancel" }]
       );
       return;
     }
@@ -1922,7 +1930,7 @@ async function saveDriverProfile() {
     <StatusBar barStyle="light-content" backgroundColor="#080E19" />
     <View style={s.topbar}>
       <View><Text style={s.brandSmall}>FAST TAXI</Text><Text style={s.screenTitle}>
-        {screen === "home" ? "ပင်မစာမျက်နှာ" : screen === "map" ? "GPS တည်နေရာ" : screen === "history" ? "ခရီးစဉ်မှတ်တမ်း" : screen === "fare" ? "ယာဉ်မောင်းခ တွက်ရန်" : "ဆက်တင်များ"}
+        {screen === "home" ? "ပင်မစာမျက်နှာ" : screen === "history" ? "ခရီးစဉ်မှတ်တမ်း" : screen === "fare" ? "ယာဉ်မောင်းခ တွက်ရန်" : "ဆက်တင်များ"}
       </Text></View>
       <View style={{flexDirection:"row", alignItems:"center", gap:12}}>
         <View style={s.online}><View style={s.onlineDot}/><Text style={s.onlineText}>DRIVER</Text></View>
@@ -1940,7 +1948,6 @@ async function saveDriverProfile() {
     <Text style={{color:"#8FA6C5", fontSize:12, fontWeight:"bold", marginBottom:8}}>FAST TAXI MENU</Text>
     {[
       ["ပင်မစာမျက်နှာ", "home"],
-      ["GPS တည်နေရာ", "map"],
       ["ခရီးစဉ်မှတ်တမ်း", "history"],
       ["ယာဉ်မောင်းခ တွက်ရန်", "fare"],
       ["ယာဉ်မောင်းဆက်တင်များ", "settings"]
@@ -1970,32 +1977,23 @@ async function saveDriverProfile() {
           <Text style={s.heroAmount}>{money(total)} <Text style={s.currency}>ကျပ်</Text></Text>
           <Text style={s.heroFoot}>အခြေခံခ {money(baseFare)} ကျပ် · တစ်ကီလိုမီတာ {money(rate)} ကျပ်</Text>
           <Text style={s.heroFoot}>ခရီးအကွာအဝေး · {Number(distance || 0).toFixed(3)} KM</Text>
-          <View style={{marginTop:12, marginBottom:12, padding:14, backgroundColor:"#111C2D", borderRadius:12}}>
-            <Text style={{color:"#8FA6C5", fontSize:12, fontWeight:"bold"}}>CURRENT SPEED</Text>
-            <Text style={{color:"#2BD6A4", fontSize:30, fontWeight:"bold"}}>{currentSpeed} <Text style={{fontSize:16}}>KM/H</Text></Text>
+          <View style={s.speedPanel}>
+            <View>
+              <Text style={s.speedLabel}>CURRENT SPEED</Text>
+              <Text style={s.speedHint}>LIVE GPS SPEED</Text>
+            </View>
+            <Text style={s.speedValue}>{currentSpeed} <Text style={s.speedUnit}>KM/H</Text></Text>
           </View>
           <Action title={activeTrip ? "ခရီးပြီးဆုံး၍ သိမ်းရန်" : "ခရီးစတင်ရန်"} onPress={activeTrip ? finishTrip : beginTrip}/>
         </View>
-        <View style={s.quickGrid}>
-          <Pressable style={s.quickCard} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("map"); }}><Text style={s.quickIcon}>⌖</Text><Text style={s.quickTitle}>GPS Map</Text><Text style={s.quickHint}>Track location</Text></Pressable>
-          <Pressable style={s.quickCard} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("history"); }}><Text style={s.quickIcon}>▤</Text><Text style={s.quickTitle}>Trip History</Text><Text style={s.quickHint}>{history.length} saved trips</Text></Pressable>
-          <Pressable style={s.quickCard} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("fare"); }}><Text style={s.quickIcon}>៛</Text><Text style={s.quickTitle}>Fare Calculator</Text><Text style={s.quickHint}>Calculate fare</Text></Pressable>
-          <Pressable style={s.quickCard} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen("settings"); }}><Text style={s.quickIcon}>⚙</Text><Text style={s.quickTitle}>Driver Settings</Text><Text style={s.quickHint}>Profile & vehicle</Text></Pressable>
-        </View>
-        <Section title="နောက်ဆုံးခရီးစဉ်">
-          {history.length ? <View><Text style={s.itemMain}>{history[0].pickup} → {history[0].destination}</Text><Text style={s.muted}>{history[0].endTime}</Text><Text style={s.amountSmall}>{money(history[0].total)} ကျပ်</Text></View>
-          : <Text style={s.muted}>No trips saved yet. Start a trip to create your first record.</Text>}
-        </Section>
-      </>}
 
-      {screen === "map" && <>
-        <Section title="လက်ရှိတည်နေရာ">
+        <Section title="GPS STATUS · လက်ရှိတည်နေရာ">
           <View style={s.gpsLine}><View style={[s.onlineDot, {backgroundColor: gpsStatus.includes("တည်နေရာ") ? "#2BD6A4" : "#EAA64B"}]}/><Text style={s.gpsText}>{gpsStatus}</Text></View>
           <Action title="လက်ရှိ GPS တည်နေရာ ရယူရန်" onPress={startGPS}/>
           {activeTrip && <Action title="GPS တည်နေရာ အသစ်ယူရန်" secondary onPress={addGPSPoint}/>}
           {coords && <Text style={s.coords}>{coords.latitude.toFixed(6)}, {coords.longitude.toFixed(6)}</Text>}
         </Section>
-        <Section title="မြေပုံ">
+        <Section title="LIVE NAVIGATION · GPS MAP">
           {mapLoadError && (
           <Pressable
             onPress={() => {
@@ -2008,7 +2006,7 @@ async function saveDriverProfile() {
             <Text style={{ color: "#FFFFFF", textAlign: "center", fontWeight: "bold" }}>မြေပုံပြန်ဖွင့်ရန် နှိပ်ပါ ↻</Text>
           </Pressable>
         )}
-        <View ref={mapCaptureRef} collapsable={false} style={{ width: "100%", backgroundColor: "#111827" }}>
+        <View ref={mapCaptureRef} collapsable={false} style={{ width: "100%", backgroundColor: "#080D18", borderRadius: 16, overflow: "hidden" }}>
           <WebView
             key={mapReloadKey}
             ref={mapWebViewRef}
@@ -2065,7 +2063,7 @@ async function saveDriverProfile() {
                 );
               }
             }}
-            style={{ height: 500, width: "100%", backgroundColor: "#111827" }}
+            style={{ height: 320, width: "100%", backgroundColor: "#080D18" }}
           />
           </View>
         </Section>
@@ -2097,6 +2095,12 @@ async function saveDriverProfile() {
           <Text style={s.muted}>GPS points are collected when you tap Update GPS Point. Continuous background tracking is not enabled in this prototype.</Text>
         </Section>
         {activeTrip ? <Action title="ခရီးပြီးဆုံး၍ သိမ်းရန်" onPress={finishTrip}/> : <Action title="ခရီးစတင်ရန်" onPress={beginTrip}/>}
+
+
+<Section title="နောက်ဆုံးခရီးစဉ်">
+          {history.length ? <View><Text style={s.itemMain}>{history[0].pickup} → {history[0].destination}</Text><Text style={s.muted}>{history[0].endTime}</Text><Text style={s.amountSmall}>{money(history[0].total)} ကျပ်</Text></View>
+          : <Text style={s.muted}>No trips saved yet. Start a trip to create your first record.</Text>}
+        </Section>
       </>}
 
       {screen === "fare" && <>
@@ -2549,7 +2553,7 @@ async function saveDriverProfile() {
 
     <View style={s.nav}>
       {[
-        ["home","⌂","ပင်မ"],["map","⌖","တည်နေရာ"],["history","▤","ခရီးစဉ်"],["fare","៛","ယာဉ်မောင်းခ"],
+        ["home","⌂","ပင်မ"],["history","▤","ခရီးစဉ်"],["fare","៛","ယာဉ်မောင်းခ"],
         ...(userRole === "admin" ? [["admin","⚙","စီမံခန့်ခွဲမှု"]] : []),
         ["settings","⚙","အခြား"]
       ].map(([key, icon, label]) => <Pressable key={key} style={s.navItem} onPress={() => { if (fastTaxiButtonVibrationEnabled) Vibration.vibrate(20); setScreen(key); }}>
@@ -2561,25 +2565,30 @@ async function saveDriverProfile() {
 }
 
 const s = StyleSheet.create({
-  safe:{flex:1,backgroundColor:"#080E19"},
+  safe:{flex:1,backgroundColor:"#080D18"},
   content:{padding:16,paddingBottom:30},
-  topbar:{backgroundColor:"#0C1423",paddingHorizontal:20,paddingTop:12,paddingBottom:16,flexDirection:"row",alignItems:"center",justifyContent:"space-between",borderBottomWidth:1,borderBottomColor:"#1B2A40"},
-  brandSmall:{color:"#28D5AC",fontSize:10,fontWeight:"900",letterSpacing:3},
+  topbar:{backgroundColor:"#0A1020",paddingHorizontal:20,paddingTop:12,paddingBottom:16,flexDirection:"row",alignItems:"center",justifyContent:"space-between",borderBottomWidth:1,borderBottomColor:"#1B2A40"},
+  brandSmall:{color:"#FFC928",fontSize:10,fontWeight:"900",letterSpacing:3},
   screenTitle:{color:"#F4F7FC",fontSize:22,fontWeight:"800",marginTop:4},
-  online:{flexDirection:"row",alignItems:"center",backgroundColor:"#142D2C",paddingHorizontal:10,paddingVertical:7,borderRadius:20},
-  onlineDot:{width:7,height:7,borderRadius:5,backgroundColor:"#2BD6A4",marginRight:7},
-  onlineText:{fontSize:9,color:"#61E5C2",fontWeight:"900",letterSpacing:1},
+  online:{flexDirection:"row",alignItems:"center",backgroundColor:"#292313",paddingHorizontal:10,paddingVertical:7,borderRadius:20},
+  onlineDot:{width:7,height:7,borderRadius:5,backgroundColor:"#FFC928",marginRight:7},
+  onlineText:{fontSize:9,color:"#FFD85A",fontWeight:"900",letterSpacing:1},
   welcome:{paddingVertical:16},
   welcomeSmall:{color:"#8190A8",fontSize:10,letterSpacing:2,fontWeight:"800"},
   welcomeName:{color:"#F5F7FB",fontSize:25,fontWeight:"900",marginTop:4},
   welcomeCar:{color:"#8290A6",fontSize:12,marginTop:4},
-  heroCard:{backgroundColor:"#122B32",borderWidth:1,borderColor:"#1E4A4A",padding:20,borderRadius:20,marginBottom:15},
-  heroLabel:{color:"#78BDB0",fontSize:10,fontWeight:"900",letterSpacing:2},
-  heroAmount:{color:"#FFFFFF",fontSize:34,fontWeight:"900",marginTop:8},
-  currency:{fontSize:13,color:"#8BCFC1"},
-  heroFoot:{color:"#8BAFA9",fontSize:11,marginTop:4,marginBottom:17},
-  action:{backgroundColor:"#25CDA5",paddingVertical:14,paddingHorizontal:15,borderRadius:12,alignItems:"center",marginTop:12},
-  actionText:{color:"#071B1A",fontSize:11,fontWeight:"900",letterSpacing:1},
+  speedPanel:{marginTop:12,marginBottom:12,padding:15,backgroundColor:"#102A25",borderWidth:1,borderColor:"#24634F",borderRadius:14,flexDirection:"row",alignItems:"center",justifyContent:"space-between"},
+  speedLabel:{color:"#83BDA9",fontSize:11,fontWeight:"900",letterSpacing:1.5},
+  speedHint:{color:"#5E8E7D",fontSize:9,marginTop:4,letterSpacing:1},
+  speedValue:{color:"#35E0A5",fontSize:30,fontWeight:"900"},
+  speedUnit:{color:"#91CDB7",fontSize:12,fontWeight:"800"},
+  heroCard:{backgroundColor:"#111B2B",borderWidth:1,borderColor:"#66521D",padding:20,borderRadius:20,marginBottom:15},
+  heroLabel:{color:"#FFD34E",fontSize:10,fontWeight:"900",letterSpacing:2},
+  heroAmount:{color:"#FFD34E",fontSize:34,fontWeight:"900",marginTop:8},
+  currency:{fontSize:13,color:"#FFE18A"},
+  heroFoot:{color:"#A8B5C9",fontSize:11,marginTop:4,marginBottom:17},
+  action:{backgroundColor:"#FFC928",paddingVertical:14,paddingHorizontal:15,borderRadius:12,alignItems:"center",marginTop:12},
+  actionText:{color:"#17130A",fontSize:11,fontWeight:"900",letterSpacing:1},
   secondary:{backgroundColor:"#1A2B40",borderWidth:1,borderColor:"#2A405B"},
   secondaryText:{color:"#D8E3F3"},
   danger:{backgroundColor:"#5A2630"},
@@ -2588,7 +2597,7 @@ const s = StyleSheet.create({
   quickIcon:{color:"#2BD5AD",fontSize:22,fontWeight:"800"},
   quickTitle:{color:"#F1F4F9",fontSize:13,fontWeight:"800",marginTop:8},
   quickHint:{color:"#8290A6",fontSize:10,marginTop:4},
-  card:{backgroundColor:"#111B2B",borderWidth:1,borderColor:"#1C2A40",padding:16,borderRadius:17,marginTop:14},
+  card:{backgroundColor:"#101827",borderWidth:1,borderColor:"#26354B",padding:16,borderRadius:17,marginTop:14},
   sectionTitle:{color:"#8D9AB0",fontSize:10,fontWeight:"900",letterSpacing:1.6,marginBottom:14},
   muted:{color:"#8190A6",fontSize:11,lineHeight:17},
   itemMain:{color:"#F1F4F9",fontSize:13,fontWeight:"800"},
@@ -2596,10 +2605,13 @@ const s = StyleSheet.create({
   fieldWrap:{marginBottom:13},
   fieldLabel:{color:"#8C9AB0",fontSize:9,fontWeight:"900",letterSpacing:1.2,marginBottom:7},
   input:{backgroundColor:"#0A1321",borderWidth:1,borderColor:"#26364D",borderRadius:10,color:"#F4F7FB",paddingHorizontal:12,paddingVertical:12,fontSize:13},
-  gpsLine:{flexDirection:"row",alignItems:"center",marginBottom:8},
-  gpsText:{color:"#C8D2E0",fontSize:12},
-  coords:{color:"#7D8DA5",fontSize:10,marginTop:10},
-  map:{height:260,borderRadius:12},
+  gpsLine:{flexDirection:"row",alignItems:"center",marginBottom:10,backgroundColor:"#142235",padding:11,borderRadius:10},
+  gpsText:{color:"#D5DFED",fontSize:12,fontWeight:"700"},
+  coords:{color:"#91A4BF",fontSize:10,marginTop:9,backgroundColor:"#101C2D",padding:9,borderRadius:8},
+  map:{height:320,borderRadius:16},
+
+
+
   mapPlaceholder:{height:180,backgroundColor:"#0A1321",borderRadius:12,alignItems:"center",justifyContent:"center",padding:20},
   mapGlyph:{fontSize:35,color:"#2BD5AD",marginBottom:10},
   breakdown:{flexDirection:"row",justifyContent:"space-between",paddingVertical:11,borderBottomWidth:1,borderBottomColor:"#233148"},
@@ -2615,7 +2627,7 @@ const s = StyleSheet.create({
   navItem:{alignItems:"center",flex:1},
   navIcon:{color:"#73839B",fontSize:19},
   navLabel:{color:"#73839B",fontSize:8,fontWeight:"900",letterSpacing:.5,marginTop:4},
-  navActive:{color:"#2BD5AD"},
+  navActive:{color:"#FFC928"},
   loginWrap:{flex:1,justifyContent:"center",padding:24},
   brandMark:{width:58,height:58,borderRadius:18,backgroundColor:"#163B3B",alignItems:"center",justifyContent:"center",alignSelf:"center",borderWidth:1,borderColor:"#2BD5AD"},
   brandIcon:{color:"#2BD5AD",fontSize:30,fontWeight:"900"},
