@@ -120,6 +120,7 @@ export default function App() {
   const [moreMenuVisible, setMoreMenuVisible] = useState(false);
   const [history, setHistory] = useState([]);
   const [distance, setDistance] = useState("0");
+  const [currentSpeed, setCurrentSpeed] = useState(0);
   const [baseFare, setBaseFare] = useState("5000");
   const [rate, setRate] = useState("1000");
   const [minBaseFare, setMinBaseFare] = useState("0");
@@ -134,6 +135,7 @@ export default function App() {
   const [activeTrip, setActiveTrip] = useState(false);
   const [tripStarted, setTripStarted] = useState("");
   const lastGpsPoint = useRef(null);
+  const lastGpsTimestamp = useRef(null);
   useEffect(() => {
     (async () => {
       try {
@@ -293,29 +295,54 @@ export default function App() {
           distanceInterval: 5
         }, pos => {
           if (cancelled) return;
-          if (pos.coords.accuracy != null && pos.coords.accuracy > 50) return;
+          if (pos.coords.accuracy != null && pos.coords.accuracy > 50) {
+            setCurrentSpeed(0);
+            return;
+          }
 
           const point = {
             latitude: pos.coords.latitude,
             longitude: pos.coords.longitude
           };
+          const gpsTimestamp = pos.timestamp || Date.now();
           const previous = lastGpsPoint.current;
+          const previousTimestamp = lastGpsTimestamp.current;
 
-          setCoords(point);
-          setRoute(old => [...old, point]);
+          const rawSpeed = pos.coords.speed;
+          setCurrentSpeed(
+            rawSpeed != null && Number.isFinite(rawSpeed) && rawSpeed >= 0
+              ? Math.round(rawSpeed * 3.6)
+              : 0
+          );
 
           if (!previous) {
             lastGpsPoint.current = point;
+            lastGpsTimestamp.current = gpsTimestamp;
             setPickup(`${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`);
           } else {
             const segment = distanceBetweenKm(previous, point);
-            lastGpsPoint.current = point;
+            const elapsedSeconds = previousTimestamp
+              ? (gpsTimestamp - previousTimestamp) / 1000
+              : 0;
+            const impliedSpeed = elapsedSeconds > 0
+              ? (segment / elapsedSeconds) * 3600
+              : Infinity;
 
-            if (segment > 0 && segment <= 0.5) {
+            if (segment > 0.5 || impliedSpeed > 160 || elapsedSeconds <= 0) {
+              setGpsStatus("GPS တည်နေရာခုန်မှုကို ပယ်ချထားသည်");
+              return;
+            }
+
+            lastGpsPoint.current = point;
+            lastGpsTimestamp.current = gpsTimestamp;
+
+            if (segment > 0) {
               setDistance(old => ((Number(old) || 0) + segment).toFixed(2));
             }
           }
 
+          setCoords(point);
+          setRoute(old => [...old, point]);
           setGpsStatus("GPS ချိတ်ဆက်ထားသည်");
         });
       } catch (error) {
@@ -527,6 +554,8 @@ addTripPins();
     setRoute([]);
     setDistance("0");
     lastGpsPoint.current = null;
+    lastGpsTimestamp.current = null;
+    setCurrentSpeed(0);
     setActiveTrip(true);
     setTripStarted(new Date().toISOString());
     setGpsStatus("ခရီးစတင်ပြီး · GPS စောင့်နေသည်");
@@ -1292,6 +1321,10 @@ async function saveDriverProfile() {
           <Text style={s.heroLabel}>ODOMETER (ODO)</Text>
           <Text style={s.heroAmount}>{money(odoStart + (Number(distance) || 0) * 1000)} <Text style={s.currency}>KM</Text></Text>
           <Text style={s.heroFoot}>START ODO · {money(odoStart)} KM</Text>
+          <View style={{marginTop:12, marginBottom:12, padding:14, backgroundColor:"#111C2D", borderRadius:12}}>
+            <Text style={{color:"#8FA6C5", fontSize:12, fontWeight:"bold"}}>CURRENT SPEED</Text>
+            <Text style={{color:"#2BD6A4", fontSize:30, fontWeight:"bold"}}>{currentSpeed} <Text style={{fontSize:16}}>KM/H</Text></Text>
+          </View>
           <View style={{flexDirection:"row", gap:10}}>
             <Pressable style={[s.action,{flex:1}]} onPress={() => setOdoStart(v => Math.max(0, v - 1000))}>
               <Text style={s.actionText}>− 1000</Text>
