@@ -164,6 +164,8 @@ export default function App() {
   const mapWebViewRef = useRef(null);
   const mapCaptureRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
+  const [mapLoadError, setMapLoadError] = useState(false);
+  const [mapReloadKey, setMapReloadKey] = useState(0);
   const [route, setRoute] = useState([]);
   const [gpsStatus, setGpsStatus] = useState("GPS မစတင်ရသေးပါ");
   const [activeTrip, setActiveTrip] = useState(false);
@@ -506,9 +508,9 @@ html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 <button id="traffic" onclick="setMapType('traffic')">TRAFFIC</button>
 </div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@tomickigrzegorz/leaflet-rotate@0.3.0/dist/leaflet-rotate.umd.min.js"></script>
 <script>
+function initializeFastTaxiMap() {
+
 const points = ${JSON.stringify(route.map(p => [p.latitude, p.longitude]))};
 const current = ${JSON.stringify(coords ? [coords.latitude, coords.longitude] : null)};
 const pickupText = ${JSON.stringify(pickup)};
@@ -552,16 +554,26 @@ const normalFallbackLayer = L.tileLayer('https://basemaps.cartocdn.com/rastertil
 });
 
 let normalTileErrors = 0;
+
+function switchToFallbackMap() {
+  if (!map.hasLayer(normalLayer)) return;
+  map.removeLayer(normalLayer);
+  normalFallbackLayer.addTo(map);
+}
+
 normalLayer.on('tileerror', function() {
   normalTileErrors += 1;
-  if (normalTileErrors >= 3 && map.hasLayer(normalLayer)) {
-    map.removeLayer(normalLayer);
-    normalFallbackLayer.addTo(map);
-  }
+  if (normalTileErrors >= 3) switchToFallbackMap();
 });
+
 normalLayer.on('tileload', function() {
   normalTileErrors = 0;
 });
+
+normalFallbackLayer.on('tileerror', function() {
+  console.warn('Fast Taxi: CARTO map tile could not load');
+});
+
 const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
   maxZoom: 19,
   attribution: 'Tiles &copy; Esri'
@@ -852,18 +864,51 @@ window.scheduleFastTaxiStops = function(pickupValue, stopValues, destinationValu
 
 window.updateFastTaxiStops(pickupText, stopsText, destinationText);
 
-if (typeof map.setBearing === 'function' &&
-    typeof map.getBearing === 'function') {
-  window.ReactNativeWebView?.postMessage(JSON.stringify({
-    type: 'MAP_READY',
-    rotation: true
-  }));
-} else {
-  window.ReactNativeWebView?.postMessage(JSON.stringify({
-    type: 'MAP_ERROR',
-    message: 'Rotation Plugin မရရှိပါ'
-  }));
+const rotationAvailable =
+  typeof map.setBearing === 'function' &&
+  typeof map.getBearing === 'function';
+
+window.ReactNativeWebView?.postMessage(JSON.stringify({
+  type: 'MAP_READY',
+  rotation: rotationAvailable
+}));
+
 }
+
+function loadFastTaxiScript(urls, callback, index = 0) {
+  if (index >= urls.length) {
+    callback(false);
+    return;
+  }
+  const script = document.createElement('script');
+  script.src = urls[index];
+  script.onload = () => callback(true);
+  script.onerror = () => {
+    script.remove();
+    loadFastTaxiScript(urls, callback, index + 1);
+  };
+  document.head.appendChild(script);
+}
+
+loadFastTaxiScript([
+  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
+  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
+], function(leafletLoaded) {
+  if (!leafletLoaded) {
+    window.ReactNativeWebView?.postMessage(JSON.stringify({
+      type: 'MAP_ERROR',
+      message: 'Leaflet CDN နှစ်ခုလုံး ချိတ်ဆက်မရပါ'
+    }));
+    return;
+  }
+
+  loadFastTaxiScript([
+    'https://cdn.jsdelivr.net/npm/@tomickigrzegorz/leaflet-rotate@0.3.0/dist/leaflet-rotate.umd.min.js',
+    'https://unpkg.com/@tomickigrzegorz/leaflet-rotate@0.3.0/dist/leaflet-rotate.umd.min.js'
+  ], function() {
+    initializeFastTaxiMap();
+  });
+});
 </script>
 </body>
 </html>`, []);
@@ -1856,8 +1901,21 @@ async function saveDriverProfile() {
           {coords && <Text style={s.coords}>{coords.latitude.toFixed(6)}, {coords.longitude.toFixed(6)}</Text>}
         </Section>
         <Section title="မြေပုံ">
-          <View ref={mapCaptureRef} collapsable={false} style={{ width: "100%", backgroundColor: "#111827" }}>
+          {mapLoadError && (
+          <Pressable
+            onPress={() => {
+              setMapReady(false);
+              setMapLoadError(false);
+              setMapReloadKey(value => value + 1);
+            }}
+            style={{ backgroundColor: "#26364D", padding: 12, marginBottom: 8, borderRadius: 10 }}
+          >
+            <Text style={{ color: "#FFFFFF", textAlign: "center", fontWeight: "bold" }}>မြေပုံပြန်ဖွင့်ရန် နှိပ်ပါ ↻</Text>
+          </Pressable>
+        )}
+        <View ref={mapCaptureRef} collapsable={false} style={{ width: "100%", backgroundColor: "#111827" }}>
           <WebView
+            key={mapReloadKey}
             ref={mapWebViewRef}
             originWhitelist={["*"]}
             source={{ html: mapHtml }}
@@ -1868,9 +1926,11 @@ async function saveDriverProfile() {
                 const message = JSON.parse(event.nativeEvent.data);
                 if (message.type === "MAP_READY") {
                   setMapReady(true);
+                  setMapLoadError(false);
                   console.log("Fast Taxi Map Ready. Rotation:", message.rotation);
                 } else if (message.type === "MAP_ERROR") {
                   setMapReady(false);
+                  setMapLoadError(true);
                   console.warn("Fast Taxi Map:", message.message);
                 }
               } catch (error) {
@@ -1879,6 +1939,7 @@ async function saveDriverProfile() {
             }}
             onError={(event) => {
               setMapReady(false);
+              setMapLoadError(true);
               setGpsStatus("မြေပုံချိတ်ဆက်မှု အမှား");
               console.warn("Fast Taxi Map WebView error:", event.nativeEvent?.description);
             }}
