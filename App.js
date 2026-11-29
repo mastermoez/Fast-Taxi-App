@@ -15,6 +15,28 @@ import { WebView } from "react-native-webview";
 import { supabase } from "./supabase";
 
 const STORE_KEY = "nightcab_v1";
+
+async function updatePickupName(point, setPickup) {
+  try {
+    const results = await Location.reverseGeocodeAsync({
+      latitude: point.latitude,
+      longitude: point.longitude
+    });
+    const address = results?.[0];
+    const parts = [
+      address?.street,
+      address?.district,
+      address?.subregion,
+      address?.city,
+      address?.region
+    ].filter(Boolean);
+    const uniqueParts = [...new Set(parts)];
+    setPickup(uniqueParts.length ? uniqueParts.join(", ") : "လက်ရှိတည်နေရာ");
+  } catch (error) {
+    setPickup("လက်ရှိတည်နေရာ");
+  }
+}
+
 const money = (n) => Math.max(0, Math.round(Number(n) || 0)).toLocaleString("en-US");
 
 const getTimeSurcharge = (date) => {
@@ -163,6 +185,7 @@ export default function App() {
   const [coords, setCoords] = useState(null);
   const mapWebViewRef = useRef(null);
   const mapCaptureRef = useRef(null);
+  const receiptMapReadyRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
   const [mapLoadError, setMapLoadError] = useState(false);
   const [mapReloadKey, setMapReloadKey] = useState(0);
@@ -176,6 +199,11 @@ export default function App() {
   const movingReadings = useRef(0);
   const gpsPoorReadings = useRef(0);
   const gpsGoodReadings = useRef(0);
+
+  useEffect(() => {
+    if (screen !== "map") setMapReady(false);
+  }, [screen]);
+
 
   useEffect(() => {
     if (!mapReady || !coords) return;
@@ -386,7 +414,7 @@ export default function App() {
         if (!previous) {
           lastGpsPoint.current = point;
           lastGpsTimestamp.current = gpsTimestamp;
-          setPickup(`${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`);
+          updatePickupName(point, setPickup);
         } else {
           const segment = distanceBetweenKm(previous, point);
           const elapsedSeconds = previousTimestamp
@@ -524,6 +552,11 @@ const map = L.map('map', {
   shiftKeyRotate: true,
   dragRotate: true
 }).setView(center, 18);
+window.invalidateFastTaxiMap = function() {
+  setTimeout(function() {
+    map.invalidateSize({ animate: false });
+  }, 250);
+};
 window.rotateFastTaxiMap = function(degrees) {
   if (
     typeof map.getBearing !== 'function' ||
@@ -848,6 +881,40 @@ window.updateFastTaxiStops = async function(pickupValue, stopValues, destination
 
 let fastTaxiStopsTimer = null;
 
+window.prepareFastTaxiReceipt = async function(pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue) {
+  try {
+    if (fastTaxiStopsTimer) {
+      clearTimeout(fastTaxiStopsTimer);
+      fastTaxiStopsTimer = null;
+    }
+
+    await window.updateFastTaxiStops(
+      pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue
+    );
+
+    map.invalidateSize({ animate: false });
+    const receiptGroup = L.featureGroup([tripPinsLayer, tripRouteLayer]);
+    const bounds = receiptGroup.getBounds();
+
+    if (bounds.isValid()) {
+      map.fitBounds(bounds, {
+        padding: [45, 45], maxZoom: 16, animate: false
+      });
+    }
+
+    setTimeout(function() {
+      map.invalidateSize({ animate: false });
+      window.ReactNativeWebView?.postMessage(JSON.stringify({
+        type: 'RECEIPT_MAP_READY'
+      }));
+    }, 500);
+  } catch (error) {
+    window.ReactNativeWebView?.postMessage(JSON.stringify({
+      type: 'RECEIPT_MAP_ERROR', message: String(error)
+    }));
+  }
+};
+
 window.scheduleFastTaxiStops = function(pickupValue, stopValues, destinationValue, ratePerKm, baseFareValue) {
   if (fastTaxiStopsTimer) clearTimeout(fastTaxiStopsTimer);
 
@@ -945,7 +1012,7 @@ loadFastTaxiScript([
       setCoords(point);
       setRoute(old => [...old, point]);
       setGpsStatus("GPS ချိတ်ဆက်ပြီးပါပြီ");
-      setPickup(`${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`);
+      await updatePickupName(point, setPickup);
     } catch (error) {
       setGpsStatus("GPS အမှား");
       Alert.alert("GPS အမှား", String(error?.message || error));
@@ -988,11 +1055,39 @@ loadFastTaxiScript([
       throw new Error("မြေပုံကို အရင်ဖွင့်ပြီး ပြသထားပါ။");
     }
 
-    mapWebViewRef.current?.injectJavaScript(
-      "if (window.setFastTaxiFollow) { window.setFastTaxiFollow(false); } if (window.fitFastTaxiRoute) { window.fitFastTaxiRoute(); } true;"
-    );
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (receiptMapReadyRef.current) {
+          receiptMapReadyRef.current = null;
+          reject(new Error("Map pin ပြင်ဆင်မှု အချိန်ကျော်သွားပါသည်။"));
+        }
+      }, 30000);
 
-    await new Promise(resolve => setTimeout(resolve, 1500));
+      receiptMapReadyRef.current = {
+        resolve: () => { clearTimeout(timer); resolve(); },
+        reject: error => { clearTimeout(timer); reject(error); }
+      };
+
+      mapWebViewRef.current?.injectJavaScript(
+        `if (window.setFastTaxiFollow) window.setFastTaxiFollow(false);
+         if (window.prepareFastTaxiReceipt) {
+           window.prepareFastTaxiReceipt(
+             ${JSON.stringify(pickup)},
+             ${JSON.stringify(stops)},
+             ${JSON.stringify(destination)},
+             ${JSON.stringify(Number(rate) || 1000)},
+             ${JSON.stringify(Number(baseFare) || 5000)}
+           );
+         } else {
+           window.ReactNativeWebView.postMessage(JSON.stringify({
+             type: 'RECEIPT_MAP_ERROR', message: 'Map preparation function မတွေ့ပါ'
+           }));
+         }
+         true;`
+      );
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 500));
 
     const tempUri = await captureRef(mapCaptureRef, {
       format: "jpg",
@@ -1927,7 +2022,24 @@ async function saveDriverProfile() {
                 if (message.type === "MAP_READY") {
                   setMapReady(true);
                   setMapLoadError(false);
+                  setTimeout(() => {
+                    mapWebViewRef.current?.injectJavaScript(
+                      "if(window.invalidateFastTaxiMap) window.invalidateFastTaxiMap(); true;"
+                    );
+                  }, 500);
                   console.log("Fast Taxi Map Ready. Rotation:", message.rotation);
+                } else if (message.type === "RECEIPT_MAP_READY") {
+                  const pending = receiptMapReadyRef.current;
+                  if (pending) {
+                    receiptMapReadyRef.current = null;
+                    pending.resolve();
+                  }
+                } else if (message.type === "RECEIPT_MAP_ERROR") {
+                  const pending = receiptMapReadyRef.current;
+                  if (pending) {
+                    receiptMapReadyRef.current = null;
+                    pending.reject(new Error(message.message || "Receipt map error"));
+                  }
                 } else if (message.type === "MAP_ERROR") {
                   setMapReady(false);
                   setMapLoadError(true);
@@ -1953,7 +2065,7 @@ async function saveDriverProfile() {
                 );
               }
             }}
-            style={{ height: 380, width: "100%", backgroundColor: "#111827" }}
+            style={{ height: 500, width: "100%", backgroundColor: "#111827" }}
           />
           </View>
         </Section>
@@ -2063,7 +2175,7 @@ async function saveDriverProfile() {
           {selectedTrip.mapImageUri ? (
             <Image
               source={{ uri: selectedTrip.mapImageUri }}
-              style={{ width: "100%", height: 220, borderRadius: 12, marginVertical: 12, backgroundColor: "#111827" }}
+              style={{ width: "100%", height: 360, borderRadius: 12, marginVertical: 12, backgroundColor: "#111827" }}
               resizeMode="contain"
             />
           ) : (
