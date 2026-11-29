@@ -434,7 +434,10 @@ export default function App() {
 <style>
 html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 .leaflet-container{background:#111827}
-.map-controls{position:absolute;z-index:1000;top:10px;left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:5px;max-width:calc(100% - 16px);background:#101827;padding:6px;border-radius:10px;box-shadow:0 2px 8px #0008}
+.map-controls{position:absolute;z-index:1000;top:10px;right:10px;display:flex;flex-direction:column;align-items:flex-end;max-width:calc(100% - 20px)}
+.map-type-toggle{border:0;border-radius:7px;padding:6px 9px;background:#101827;color:white;font-weight:bold;font-size:10px;box-shadow:0 2px 8px #0008}
+.map-type-options{display:none;flex-direction:column;gap:4px;margin-top:5px;padding:5px;background:#101827;border-radius:9px;box-shadow:0 2px 8px #0008}
+.map-type-options.open{display:flex}
 .map-controls button{border:0;border-radius:7px;padding:9px 11px;background:#273449;color:white;font-weight:bold;font-size:12px}
 .map-controls button.active{background:#e33b43;color:white}
 .car-icon{font-size:30px;text-shadow:0 1px 4px #000;line-height:36px;text-align:center}
@@ -443,11 +446,14 @@ html,body,#map{height:100%;width:100%;margin:0;background:#111827}
 <body>
 <div id="map"></div>
 <div class="map-controls">
+<button class="map-type-toggle" onclick="toggleMapTypeMenu()">MAP ▾</button>
+<div id="mapTypeOptions" class="map-type-options">
 <button id="normal" class="active" onclick="setMapType('normal')">NORMAL</button>
 <button id="satellite" onclick="setMapType('satellite')">SATELLITE</button>
 <button id="hybrid" onclick="setMapType('hybrid')">HYBRID</button>
 <button id="terrain" onclick="setMapType('terrain')">TERRAIN</button>
 <button id="traffic" onclick="setMapType('traffic')">TRAFFIC</button>
+</div>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -481,6 +487,9 @@ const terrainLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/se
   attribution: 'Terrain &copy; Esri'
 });
 let trafficLayer = null;
+function toggleMapTypeMenu() {
+  document.getElementById('mapTypeOptions').classList.toggle('open');
+}
 normalLayer.addTo(map);
 
 function setMapType(type) {
@@ -521,6 +530,7 @@ function setMapType(type) {
 
   document.querySelectorAll('.map-controls button').forEach(button => button.classList.remove('active'));
   document.getElementById(type).classList.add('active');
+  document.getElementById('mapTypeOptions').classList.remove('open');
 }
 
 let routeLine = L.polyline(points, {
@@ -1751,7 +1761,7 @@ async function saveDriverProfile() {
                 );
               }
             }}
-            style={{ height: 280, width: "100%", backgroundColor: "#111827" }}
+            style={{ height: 380, width: "100%", backgroundColor: "#111827" }}
           />
           </View>
         </Section>
