@@ -21,7 +21,8 @@
           "locationWhenInUsePermission": "Allow Fast Taxi to access your location to show the trip on the map."
         }
       ],
-      "expo-notifications"
+      "expo-notifications",
+      "@maplibre/maplibre-react-native"
     ],
     "extra": {
       "eas": {

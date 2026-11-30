@@ -5,6 +5,7 @@ import {
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
+import * as DocumentPicker from "expo-document-picker";
 import * as Notifications from "expo-notifications";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
@@ -12,6 +13,7 @@ import { captureRef } from "react-native-view-shot";
 import { File, Directory, Paths } from "expo-file-system";
 
 import { WebView } from "react-native-webview";
+import NativeOfflineMap from "./NativeOfflineMap";
 import { supabase } from "./supabase";
 
 const STORE_KEY = "nightcab_v1";
@@ -189,6 +191,94 @@ export default function App() {
   const [mapReady, setMapReady] = useState(false);
   const [mapLoadError, setMapLoadError] = useState(false);
   const [mapReloadKey, setMapReloadKey] = useState(0);
+  const [showNativeMapTest, setShowNativeMapTest] = useState(false);
+  const [offlineMapPath, setOfflineMapPath] = useState("");
+  const [offlineMapStatus, setOfflineMapStatus] = useState("Offline Map မထည့်ရသေးပါ");
+
+  async function importOfflineMap() {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: "*/*",
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+
+      if (result.canceled || !result.assets?.length) return;
+
+      const asset = result.assets[0];
+      if (!asset.name?.toLowerCase().endsWith(".mbtiles")) {
+        Alert.alert("ဖိုင်အမျိုးအစား မမှန်ပါ", "myanmar-shortbread.mbtiles ဖိုင်ကို ရွေးပါ။");
+        return;
+      }
+
+      if (asset.size && asset.size < 700 * 1024 * 1024) {
+        Alert.alert("ဖိုင်အရွယ်အစား မမှန်ပါ", "Myanmar Offline Map ဖိုင်အပြည့်ကို ရွေးပါ။");
+        return;
+      }
+
+      setOfflineMapStatus("Offline Map ဖိုင် ကူးယူနေပါသည်...");
+      const source = new File(asset.uri);
+      const destination = new File(
+        Paths.document,
+        `myanmar-shortbread-${Date.now()}.mbtiles`
+      );
+
+      source.copy(destination);
+
+      const copiedSize = destination.size || 0;
+      const expectedSize = asset.size || (700 * 1024 * 1024);
+
+      if (!destination.exists || copiedSize < expectedSize * 0.99) {
+        throw new Error(
+          `Offline Map ဖိုင် မပြည့်စုံပါ။ ကူးယူထားသောဖိုင်: ${copiedSize} bytes`
+        );
+      }
+
+      console.log("Fast Taxi Offline Map copied:", {
+        uri: destination.uri,
+        size: copiedSize,
+      });
+
+      await AsyncStorage.setItem("fast_taxi_offline_map_path", destination.uri);
+      setOfflineMapPath(destination.uri);
+      setShowNativeMapTest(true);
+      setOfflineMapStatus("Offline Map ဖိုင် App ထဲ သိမ်းပြီးပါပြီ");
+      Alert.alert("အောင်မြင်ပါပြီ", "Myanmar Offline Map ဖိုင်ကို App ထဲ သိမ်းပြီးပါပြီ။");
+    } catch (error) {
+      console.warn("Fast Taxi Offline Map Import:", error);
+      setOfflineMapStatus("ဖိုင်ကူးယူမှု မအောင်မြင်ပါ");
+      Alert.alert("Import မအောင်မြင်ပါ", String(error?.message || error));
+    }
+  }
+
+  useEffect(() => {
+    let alive = true;
+    AsyncStorage.getItem("fast_taxi_offline_map_path")
+      .then(async path => {
+        if (!alive || !path) return;
+
+        try {
+          const savedMapFile = new File(path);
+
+          if (savedMapFile.exists && (savedMapFile.size || 0) >= 700 * 1024 * 1024) {
+            if (!alive) return;
+            setOfflineMapPath(path);
+            setShowNativeMapTest(true);
+            setOfflineMapStatus("Offline Map ဖိုင် App ထဲ သိမ်းထားပြီးပါပြီ");
+          } else {
+            await AsyncStorage.removeItem("fast_taxi_offline_map_path");
+            if (!alive) return;
+            setOfflineMapStatus("Offline Map ဖိုင် မတွေ့ပါ။ ပြန်ထည့်ပေးပါ။");
+          }
+        } catch (error) {
+          console.warn("Offline Map file check:", error);
+          if (alive) setOfflineMapStatus("Offline Map ဖိုင် စစ်ဆေးမရပါ။ ပြန်ထည့်ပေးပါ။");
+        }
+      })
+      .catch(error => console.warn("Offline Map restore:", error));
+    return () => { alive = false; };
+  }, []);
+
   const [route, setRoute] = useState([]);
   const [gpsStatus, setGpsStatus] = useState("GPS မစတင်ရသေးပါ");
   const [activeTrip, setActiveTrip] = useState(false);
@@ -1904,6 +1994,25 @@ async function saveDriverProfile() {
           {coords && <Text style={s.coords}>{coords.latitude.toFixed(6)}, {coords.longitude.toFixed(6)}</Text>}
         </Section>
         <Section title="LIVE NAVIGATION · GPS MAP">
+          <Pressable
+            onPress={() => setShowNativeMapTest(value => !value)}
+            style={{ backgroundColor: "#26364D", padding: 12, marginBottom: 10, borderRadius: 10 }}
+          >
+            <Text style={{ color: "#F5C400", textAlign: "center", fontWeight: "bold" }}>
+              {showNativeMapTest ? "မူရင်း Map ပြန်ကြည့်ရန်" : (offlineMapPath ? "Myanmar Offline Map ဖွင့်ရန်" : "Native Map စမ်းသပ်ရန်")}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={importOfflineMap}
+            style={{ backgroundColor: "#173B35", padding: 12, marginBottom: 10, borderRadius: 10 }}
+          >
+            <Text style={{ color: "#32D69A", textAlign: "center", fontWeight: "bold" }}>
+              Myanmar Offline Map ထည့်ရန်
+            </Text>
+            <Text style={{ color: "#FFFFFF", textAlign: "center", fontSize: 11, marginTop: 4 }}>
+              {offlineMapStatus}
+            </Text>
+          </Pressable>
           {mapLoadError && (
           <Pressable
             onPress={() => {
@@ -1917,6 +2026,18 @@ async function saveDriverProfile() {
           </Pressable>
         )}
         <View ref={mapCaptureRef} collapsable={false} style={{ width: "100%", backgroundColor: "#080D18", borderRadius: 16, overflow: "hidden" }}>
+          {showNativeMapTest ? (
+            <NativeOfflineMap
+              offlineMapPath={offlineMapPath}
+              coords={coords}
+              pickup={pickup}
+              stops={stops}
+              destination={destination}
+              activeTrip={activeTrip}
+              onMapReady={() => console.log("Fast Taxi Native Map Ready")}
+              onMapError={() => console.warn("Fast Taxi Native Map Load Error")}
+            />
+          ) : (
           <WebView
             key={mapReloadKey}
             ref={mapWebViewRef}
@@ -1975,6 +2096,7 @@ async function saveDriverProfile() {
             }}
             style={{ height: 320, width: "100%", backgroundColor: "#080D18" }}
           />
+          )}
           </View>
         </Section>
         <Section title="ခရီးစဉ်အချက်အလက်">

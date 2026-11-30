@@ -9,9 +9,11 @@
     "build:android": "eas build --platform android --profile preview"
   },
   "dependencies": {
+    "@maplibre/maplibre-react-native": "^11.5.1",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@supabase/supabase-js": "^2.119.2",
     "expo": "~54.0.0",
+    "expo-document-picker": "~14.0.8",
     "expo-file-system": "~19.0.24",
     "expo-location": "~19.0.7",
     "expo-notifications": "~0.32.17",

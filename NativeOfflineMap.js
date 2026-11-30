@@ -1,0 +1,306 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { View, Text, StyleSheet } from "react-native";
+import * as Location from "expo-location";
+import { Map, Camera, Marker, UserLocation } from "@maplibre/maplibre-react-native";
+
+const MAP_STYLE = "https://tiles.openfreemap.org/styles/dark";
+
+function createOfflineStyle(fileUri) {
+  const absolutePath = String(fileUri).replace(/^file:\/\//, "");
+
+  return {
+    version: 8,
+    name: "Fast Taxi Myanmar Offline",
+    center: [95.9, 19.0],
+    zoom: 6,
+    sources: {
+      shortbread: {
+        type: "vector",
+        url: `mbtiles://${absolutePath}`,
+        minzoom: 0,
+        maxzoom: 14,
+        attribution: "© OpenStreetMap contributors",
+      },
+    },
+    layers: [
+      {
+        id: "background",
+        type: "background",
+        paint: { "background-color": "#08111F" },
+      },
+      {
+        id: "land",
+        type: "fill",
+        source: "shortbread",
+        "source-layer": "land",
+        paint: { "fill-color": "#172536" },
+      },
+      {
+        id: "ocean",
+        type: "fill",
+        source: "shortbread",
+        "source-layer": "ocean",
+        paint: { "fill-color": "#0B2233" },
+      },
+      {
+        id: "water-polygons",
+        type: "fill",
+        source: "shortbread",
+        "source-layer": "water_polygons",
+        paint: { "fill-color": "#123B55" },
+      },
+      {
+        id: "water-lines",
+        type: "line",
+        source: "shortbread",
+        "source-layer": "water_lines",
+        paint: { "line-color": "#28708D", "line-width": 1.2 },
+      },
+      {
+        id: "boundaries",
+        type: "line",
+        source: "shortbread",
+        "source-layer": "boundaries",
+        paint: {
+          "line-color": "#71849A",
+          "line-width": 1,
+          "line-dasharray": [2, 2],
+        },
+      },
+      {
+        id: "street-polygons",
+        type: "fill",
+        source: "shortbread",
+        "source-layer": "street_polygons",
+        paint: { "fill-color": "#293B50" },
+      },
+      {
+        id: "streets",
+        type: "line",
+        source: "shortbread",
+        "source-layer": "streets",
+        paint: {
+          "line-color": "#8294A8",
+          "line-width": [
+            "interpolate", ["linear"], ["zoom"],
+            5, 0.3, 10, 1, 14, 2.5
+          ],
+        },
+      },
+      {
+        id: "bridges",
+        type: "line",
+        source: "shortbread",
+        "source-layer": "bridges",
+        paint: { "line-color": "#C0A66B", "line-width": 2 },
+      },
+      {
+        id: "buildings",
+        type: "fill",
+        source: "shortbread",
+        "source-layer": "buildings",
+        paint: { "fill-color": "#34465B", "fill-opacity": 0.8 },
+      },
+    ],
+  };
+}
+const DEFAULT_CENTER = [96.1, 19.7];
+
+export default function NativeOfflineMap({
+  coords,
+  pickup,
+  stops = [],
+  destination,
+  activeTrip = false,
+  onMapReady,
+  onMapError,
+  offlineMapPath,
+}) {
+  const cameraRef = useRef(null);
+  const [mapReady, setMapReady] = useState(false);
+  const [places, setPlaces] = useState([]);
+  const mapStyle = useMemo(
+    () => offlineMapPath ? createOfflineStyle(offlineMapPath) : MAP_STYLE,
+    [offlineMapPath]
+  );
+
+  const gpsCoordinate = useMemo(() => {
+    if (!coords) return null;
+    return [coords.longitude, coords.latitude];
+  }, [coords]);
+
+  useEffect(() => {
+    if (!mapReady || !gpsCoordinate) return;
+    cameraRef.current?.easeTo({
+      center: gpsCoordinate,
+      duration: 700,
+    });
+  }, [gpsCoordinate, mapReady]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function resolvePlaces() {
+      const entries = [
+        { name: pickup, type: "PICKUP", color: "#F5C400" },
+        ...stops.map((name, index) => ({
+          name,
+          type: `STOP ${index + 1}`,
+          color: "#32D69A",
+        })),
+        { name: destination, type: "DROP", color: "#FF665C" },
+      ];
+
+      const resolved = [];
+
+      for (const entry of entries) {
+        const name = String(entry.name || "").trim();
+        if (!name) continue;
+
+        if (
+          name === "လက်ရှိတည်နေရာ" ||
+          name.toLowerCase() === "current location"
+        ) {
+          if (gpsCoordinate) {
+            resolved.push({ ...entry, coordinate: gpsCoordinate });
+          }
+          continue;
+        }
+
+        try {
+          const result = await Location.geocodeAsync(name);
+          if (result?.length) {
+            resolved.push({
+              ...entry,
+              coordinate: [result[0].longitude, result[0].latitude],
+            });
+          }
+        } catch (error) {
+          console.warn("Fast Taxi geocoding:", name, error);
+        }
+      }
+
+      if (!cancelled) setPlaces(resolved);
+    }
+
+    resolvePlaces();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pickup, stops, destination, gpsCoordinate]);
+
+  const initialCenter = gpsCoordinate || DEFAULT_CENTER;
+
+  return (
+    <View style={styles.container}>
+      <Map
+        style={styles.map}
+        mapStyle={mapStyle}
+        logo
+        attribution
+        tintColor="#F5C400"
+        touchRotate
+        touchZoom
+        dragPan
+        onDidFinishLoadingMap={() => {
+          setMapReady(true);
+          onMapReady?.();
+        }}
+        onDidFailLoadingMap={() => {
+          setMapReady(false);
+          onMapError?.();
+        }}
+      >
+        <Camera
+          ref={cameraRef}
+          initialViewState={{
+            center: initialCenter,
+            zoom: gpsCoordinate ? 15 : 6,
+          }}
+        />
+
+        <UserLocation
+          animated
+          accuracy
+          heading={activeTrip}
+          minDisplacement={2}
+        />
+
+        {gpsCoordinate && (
+          <Marker id="fast-taxi-gps" lngLat={gpsCoordinate}>
+            <View style={styles.gpsMarker}>
+              <Text style={styles.gpsText}>🚕</Text>
+            </View>
+          </Marker>
+        )}
+
+        {places.map((place, index) => (
+          <Marker
+            key={`${place.type}-${index}`}
+            id={`fast-taxi-place-${index}`}
+            lngLat={place.coordinate}
+          >
+            <View style={[styles.placeMarker, { backgroundColor: place.color }]}>
+              <Text style={styles.placeText}>{place.type}</Text>
+            </View>
+          </Marker>
+        ))}
+      </Map>
+
+      {!mapReady && (
+        <View style={styles.loading}>
+          <Text style={styles.loadingText}>FAST TAXI · MAP LOADING</Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    width: "100%",
+    height: 320,
+    borderRadius: 16,
+    overflow: "hidden",
+    backgroundColor: "#080D18",
+  },
+  map: {
+    flex: 1,
+  },
+  loading: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#080D18",
+  },
+  loadingText: {
+    color: "#F5C400",
+    fontWeight: "bold",
+  },
+  gpsMarker: {
+    width: 38,
+    height: 38,
+    borderRadius: 20,
+    backgroundColor: "#F5C400",
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 3,
+    borderColor: "#FFFFFF",
+  },
+  gpsText: {
+    fontSize: 20,
+  },
+  placeMarker: {
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
+  },
+  placeText: {
+    color: "#101827",
+    fontSize: 11,
+    fontWeight: "bold",
+  },
+});
