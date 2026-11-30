@@ -196,6 +196,18 @@ export default function App() {
   const [offlineMapPath, setOfflineMapPath] = useState("");
   const [offlineMapStatus, setOfflineMapStatus] = useState("Offline Map မထည့်ရသေးပါ");
 
+  const [route, setRoute] = useState([]);
+  const [gpsStatus, setGpsStatus] = useState("GPS မစတင်ရသေးပါ");
+  const [activeTrip, setActiveTrip] = useState(false);
+  const [tripStarted, setTripStarted] = useState("");
+  const lastGpsPoint = useRef(null);
+  const lastGpsTimestamp = useRef(null);
+  const pendingDistanceKm = useRef(0);
+  const movingReadings = useRef(0);
+  const gpsPoorReadings = useRef(0);
+  const gpsGoodReadings = useRef(0);
+
+
   async function importOfflineMap() {
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -491,10 +503,111 @@ export default function App() {
     return () => { alive = false; };
   }, []);
 
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem("fast_taxi_notification_settings");
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        if (typeof saved.notifyNewRide === "boolean") setNotifyNewRide(saved.notifyNewRide);
+        if (typeof saved.notifyPayment === "boolean") setNotifyPayment(saved.notifyPayment);
+        if (typeof saved.notifyAnnouncement === "boolean") setNotifyAnnouncement(saved.notifyAnnouncement);
+        if (typeof saved.notifySound === "boolean") setNotifySound(saved.notifySound);
+        if (typeof saved.notifyVibration === "boolean") setNotifyVibration(saved.notifyVibration);
+      } catch (e) {
+        console.log("Notification settings load:", e.message);
+      }
+    })();
+  }, []);
+
+  async function saveNotificationSettings() {
+    try {
+      if (Platform.OS === "android") {
+        await Notifications.setNotificationChannelAsync("default", {
+          name: "Fast Taxi",
+          importance: Notifications.AndroidImportance.MAX,
+          vibrationPattern: notifyVibration ? [0, 250, 250, 250] : [],
+          sound: notifySound ? "default" : null,
+        });
+      }
+
+      const permission = await Notifications.getPermissionsAsync();
+      let status = permission.status;
+      if (status !== "granted") {
+        const requested = await Notifications.requestPermissionsAsync();
+        status = requested.status;
+      }
+
+      await AsyncStorage.setItem("fast_taxi_notification_settings", JSON.stringify({
+        notifyNewRide, notifyPayment, notifyAnnouncement, notifySound, notifyVibration
+      }));
+
+      if (status === "granted") {
+        Alert.alert("သိမ်းပြီးပါပြီ", "အသိပေးချက် ဆက်တင်များ သိမ်းပြီးပါပြီ။ Notification ခွင့်ပြုချက် ရရှိထားပါသည်။");
+      } else {
+        Alert.alert("ဆက်တင် သိမ်းပြီးပါပြီ", "အသိပေးချက် ဆက်တင်များ သိမ်းပြီးပါပြီ။ ဖုန်း Settings ထဲတွင် Fast Taxi Notification ကို ခွင့်ပြုပေးပါ။");
+      }
+    } catch (e) {
+      Alert.alert("သိမ်းမရပါ", e.message || "အမှားတစ်ခု ဖြစ်ပွားပါသည်။");
+    }
+  }
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(STORE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw);
+          setHistory(saved.history || []);
+          setDriverName(saved.driverName || "ယာဉ်မောင်း");
+          setCarNumber(saved.carNumber && !["7J / 2291", "7J/2291"].includes(saved.carNumber.trim()) ? saved.carNumber : "");
+        }
+      } catch (e) {
+        console.log("History restore:", e.message);
+      }
+    })();
+  }, []);
+
   useEffect(() => {
     AsyncStorage.setItem(STORE_KEY, JSON.stringify({ history, driverName, carNumber })).catch(() => {});
   }, [history, driverName, carNumber]);
 
+
+
+  // Fast Taxi WebView map effects restored
+  useEffect(() => {
+    if (screen !== "home") setMapReady(false);
+  }, [screen]);
+
+  useEffect(() => {
+    if (showNativeMapTest || !mapReady || !coords) return;
+    mapWebViewRef.current?.injectJavaScript(
+      `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); window.updateFastTaxiRoute(${coords.latitude}, ${coords.longitude}); true;`
+    );
+  }, [coords, mapReady, showNativeMapTest]);
+
+  useEffect(() => {
+    if (showNativeMapTest || !mapReady || !route.length) return;
+    const replay = route.map(point =>
+      `window.updateFastTaxiRoute(${point.latitude}, ${point.longitude});`
+    ).join('');
+    mapWebViewRef.current?.injectJavaScript(replay + ' true;');
+  }, [route, mapReady, showNativeMapTest]);
+
+  useEffect(() => {
+    if (showNativeMapTest || !mapReady) return;
+    mapWebViewRef.current?.injectJavaScript(
+      `if (window.scheduleFastTaxiStops) { window.scheduleFastTaxiStops(${JSON.stringify(pickup)}, ${JSON.stringify(stops)}, ${JSON.stringify(destination)}, ${JSON.stringify(Number(rate) || 1000)}, ${JSON.stringify(Number(baseFare) || 5000)}); } true;`
+    );
+  }, [pickup, destination, stops, rate, baseFare, mapReady, showNativeMapTest]);
+
+  useEffect(() => {
+    if (showNativeMapTest || !mapReady) return;
+    mapWebViewRef.current?.injectJavaScript(
+      `if (window.setFastTaxiFollow) { window.setFastTaxiFollow(${activeTrip ? "true" : "false"}); } true;`
+    );
+  }, [activeTrip, mapReady, showNativeMapTest]);
 
   useEffect(() => {
     if (!activeTrip) return;
