@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, StyleSheet } from "react-native";
 import * as Location from "expo-location";
+import { Asset } from "expo-asset";
+import { File, Directory, Paths } from "expo-file-system";
 import { Map, Camera, Marker, UserLocation } from "@maplibre/maplibre-react-native";
 
 const MAP_STYLE = "https://tiles.openfreemap.org/styles/dark";
 
-function createOfflineStyle(fileUri) {
+function createOfflineStyle(fileUri, glyphsDirectoryUri) {
   const absolutePath = String(fileUri).replace(/^file:\/\//, "");
 
   return {
@@ -13,6 +15,7 @@ function createOfflineStyle(fileUri) {
     name: "Fast Taxi Myanmar Offline",
     center: [95.9, 19.0],
     zoom: 6,
+    glyphs: `${glyphsDirectoryUri}/{fontstack}/{range}.pbf`,
     sources: {
       shortbread: {
         type: "vector",
@@ -101,6 +104,80 @@ function createOfflineStyle(fileUri) {
         "source-layer": "buildings",
         paint: { "fill-color": "#34465B", "fill-opacity": 0.8 },
       },
+      {
+        id: "country-city-labels",
+        type: "symbol",
+        source: "shortbread",
+        "source-layer": "boundary_labels",
+        layout: {
+          "text-field": ["coalesce", ["get", "name"], ["get", "name_en"]],
+          "text-font": ["FastTaxiNoto"],
+          "text-size": 13,
+          "text-anchor": "center",
+          "text-max-width": 9,
+        },
+        paint: {
+          "text-color": "#F5DFA0",
+          "text-halo-color": "#08111F",
+          "text-halo-width": 1.5,
+        },
+      },
+      {
+        id: "place-labels",
+        type: "symbol",
+        source: "shortbread",
+        "source-layer": "place_labels",
+        layout: {
+          "text-field": ["coalesce", ["get", "name"], ["get", "name_en"]],
+          "text-font": ["FastTaxiNoto"],
+          "text-size": ["interpolate", ["linear"], ["zoom"], 5, 10, 10, 14, 14, 17],
+          "text-anchor": "center",
+          "text-max-width": 8,
+          "text-allow-overlap": false,
+        },
+        paint: {
+          "text-color": "#E5EDF7",
+          "text-halo-color": "#08111F",
+          "text-halo-width": 1.5,
+        },
+      },
+      {
+        id: "road-labels",
+        type: "symbol",
+        source: "shortbread",
+        "source-layer": "street_labels",
+        minzoom: 10,
+        layout: {
+          "symbol-placement": "line",
+          "text-field": ["coalesce", ["get", "name"], ["get", "name_en"], ["get", "ref"]],
+          "text-font": ["FastTaxiNoto"],
+          "text-size": 10,
+          "text-max-angle": 35,
+          "text-keep-upright": true,
+        },
+        paint: {
+          "text-color": "#C7D5E5",
+          "text-halo-color": "#101C2B",
+          "text-halo-width": 1.3,
+        },
+      },
+      {
+        id: "water-labels",
+        type: "symbol",
+        source: "shortbread",
+        "source-layer": "water_polygons_labels",
+        layout: {
+          "text-field": ["coalesce", ["get", "name"], ["get", "name_en"]],
+          "text-font": ["FastTaxiNoto"],
+          "text-size": 11,
+          "text-max-width": 8,
+        },
+        paint: {
+          "text-color": "#83CBE8",
+          "text-halo-color": "#0B2233",
+          "text-halo-width": 1.2,
+        },
+      },
     ],
   };
 }
@@ -119,9 +196,56 @@ export default function NativeOfflineMap({
   const cameraRef = useRef(null);
   const [mapReady, setMapReady] = useState(false);
   const [places, setPlaces] = useState([]);
+  const [glyphsDirectoryUri, setGlyphsDirectoryUri] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function prepareOfflineGlyphs() {
+      const root = new Directory(Paths.document, "FastTaxiGlyphs");
+      root.create({ idempotent: true, intermediates: true });
+
+      const fontFolder = new Directory(root, "FastTaxiNoto");
+      fontFolder.create({ idempotent: true, intermediates: true });
+
+      const bundledGlyphs = [
+        { range: "0-255", module: require("./assets/glyphs/FastTaxiNoto/0-255.pbf") },
+        { range: "4096-4351", module: require("./assets/glyphs/FastTaxiNoto/4096-4351.pbf") },
+        { range: "43520-43775", module: require("./assets/glyphs/FastTaxiNoto/43520-43775.pbf") },
+      ];
+
+      for (const item of bundledGlyphs) {
+        const target = new File(fontFolder, item.range + ".pbf");
+
+        if (target.exists && (target.size || 0) > 1000) continue;
+
+        const asset = Asset.fromModule(item.module);
+        await asset.downloadAsync();
+
+        if (!asset.localUri) {
+          throw new Error("Font asset localUri မရရှိပါ: " + item.range);
+        }
+
+        if (target.exists) target.delete();
+        new File(asset.localUri).copy(target);
+
+        if (!target.exists || (target.size || 0) < 1000) {
+          throw new Error("Font ဖိုင်ကူးယူမှု မပြည့်စုံပါ: " + item.range);
+        }
+      }
+
+      if (!cancelled) setGlyphsDirectoryUri(root.uri);
+    }
+
+    prepareOfflineGlyphs().catch(error => {
+      console.warn("Fast Taxi Offline Glyphs:", error);
+    });
+
+    return () => { cancelled = true; };
+  }, []);
   const mapStyle = useMemo(
-    () => offlineMapPath ? createOfflineStyle(offlineMapPath) : MAP_STYLE,
-    [offlineMapPath]
+    () => offlineMapPath && glyphsDirectoryUri ? createOfflineStyle(offlineMapPath, glyphsDirectoryUri) : MAP_STYLE,
+    [offlineMapPath, glyphsDirectoryUri]
   );
 
   const gpsCoordinate = useMemo(() => {
