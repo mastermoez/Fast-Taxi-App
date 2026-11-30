@@ -17,6 +17,7 @@ import NativeOfflineMap from "./NativeOfflineMap";
 import { supabase } from "./supabase";
 
 const STORE_KEY = "nightcab_v1";
+const PROFILE_CACHE_KEY = "fast_taxi_profile_cache_v1";
 
 async function updatePickupName(point, setPickup) {
   try {
@@ -253,13 +254,224 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
+
+    (async () => {
+      try {
+        let sessionResult;
+        let sessionTimer;
+        try {
+          sessionResult = await Promise.race([
+            supabase.auth.getSession(),
+            new Promise(resolve => {
+              sessionTimer = setTimeout(() => resolve({ offlineTimeout: true }), 4000);
+            })
+          ]);
+        } finally {
+          if (sessionTimer) clearTimeout(sessionTimer);
+        }
+
+        if (sessionResult?.offlineTimeout) {
+          const raw = await AsyncStorage.getItem(PROFILE_CACHE_KEY);
+          const offlineCache = raw ? JSON.parse(raw) : null;
+
+          if (offlineCache?.userId && offlineCache?.email && offlineCache?.profile) {
+            const profile = offlineCache.profile;
+            const pricing = offlineCache.pricing || null;
+
+            setDriver(offlineCache.email);
+            setUserRole(profile.role || "driver");
+            setDriverName(profile.driver_name || "ယာဉ်မောင်း");
+            setCarNumber(profile.car_number || "");
+            setProfilePhone(profile.phone || "");
+            setCarType(profile.car_type || "");
+            setCarModel(profile.car_model || "");
+            setCarColor(profile.car_color || "");
+            setLicenseNumber(profile.license_number || "");
+            setProfilePhotoUrl(profile.profile_photo_url || "");
+
+            if (pricing) {
+              setBaseFare(String(pricing.base_fare ?? 5000));
+              setRate(String(pricing.rate_per_km ?? 1000));
+              setMinBaseFare(String(pricing.min_base_fare ?? 0));
+              setMaxBaseFare(String(pricing.max_base_fare ?? 50000));
+              setMinRate(String(pricing.min_rate_per_km ?? 0));
+              setMaxRate(String(pricing.max_rate_per_km ?? 10000));
+            }
+            if (profile.custom_base_fare != null) setBaseFare(String(profile.custom_base_fare));
+            if (profile.custom_rate_per_km != null) setRate(String(profile.custom_rate_per_km));
+
+            setLoggedIn(true);
+            setScreen("home");
+            console.log("Offline mode: cached driver session");
+          }
+          return;
+        }
+
+        const { data, error } = sessionResult;
+        if (error) throw error;
+
+        const user = data.session?.user;
+        if (!user || !alive) return;
+
+        let cached = null;
+        try {
+          const raw = await AsyncStorage.getItem(PROFILE_CACHE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed.userId === user.id) cached = parsed;
+          }
+        } catch {}
+
+        const profile = cached?.profile || {};
+        const pricing = cached?.pricing || null;
+
+        setDriver(user.email || "");
+        setUserRole(profile.role || "driver");
+        setDriverName(profile.driver_name || user.user_metadata?.driver_name || "ယာဉ်မောင်း");
+        setCarNumber(profile.car_number || user.user_metadata?.car_number || "");
+        setProfilePhone(profile.phone || "");
+        setCarType(profile.car_type || "");
+        setCarModel(profile.car_model || "");
+        setCarColor(profile.car_color || "");
+        setLicenseNumber(profile.license_number || "");
+        setProfilePhotoUrl(profile.profile_photo_url || "");
+
+        if (pricing) {
+          setBaseFare(String(pricing.base_fare ?? 5000));
+          setRate(String(pricing.rate_per_km ?? 1000));
+          setMinBaseFare(String(pricing.min_base_fare ?? 0));
+          setMaxBaseFare(String(pricing.max_base_fare ?? 50000));
+          setMinRate(String(pricing.min_rate_per_km ?? 0));
+          setMaxRate(String(pricing.max_rate_per_km ?? 10000));
+        }
+        if (profile.custom_base_fare != null) setBaseFare(String(profile.custom_base_fare));
+        if (profile.custom_rate_per_km != null) setRate(String(profile.custom_rate_per_km));
+
+        // ယခင် Login Session ရှိလျှင် Server မစောင့်ဘဲ Home ဖွင့်မည်။
+        setLoggedIn(true);
+        setScreen("home");
+
+        // Internet ရှိလျှင် နောက်ကွယ်မှ Profile နှင့် Pricing အသစ်ပြန်ယူမည်။
+        try {
+          const { data: freshProfile, error: profileError } = await supabase
+            .from("driver_profiles")
+            .select("car_number, role, custom_base_fare, custom_rate_per_km, driver_name, phone, car_type, car_model, car_color, license_number, profile_photo_url")
+            .eq("user_id", user.id)
+            .maybeSingle();
+
+          if (profileError) throw profileError;
+
+          const { data: freshPricing, error: pricingError } = await supabase
+            .from("taxi_pricing")
+            .select("base_fare, rate_per_km, min_base_fare, max_base_fare, min_rate_per_km, max_rate_per_km")
+            .order("id", { ascending: true })
+            .limit(1)
+            .maybeSingle();
+
+          if (pricingError) throw pricingError;
+          if (!alive) return;
+
+          const savedProfile = freshProfile || {};
+          const savedPricing = freshPricing || pricing;
+
+          setUserRole(savedProfile.role || "driver");
+          setDriverName(savedProfile.driver_name || user.user_metadata?.driver_name || "ယာဉ်မောင်း");
+          setCarNumber(savedProfile.car_number || user.user_metadata?.car_number || "");
+          setProfilePhone(savedProfile.phone || "");
+          setCarType(savedProfile.car_type || "");
+          setCarModel(savedProfile.car_model || "");
+          setCarColor(savedProfile.car_color || "");
+          setLicenseNumber(savedProfile.license_number || "");
+          setProfilePhotoUrl(savedProfile.profile_photo_url || "");
+
+          if (savedPricing) {
+            setBaseFare(String(savedPricing.base_fare ?? 5000));
+            setRate(String(savedPricing.rate_per_km ?? 1000));
+            setMinBaseFare(String(savedPricing.min_base_fare ?? 0));
+            setMaxBaseFare(String(savedPricing.max_base_fare ?? 50000));
+            setMinRate(String(savedPricing.min_rate_per_km ?? 0));
+            setMaxRate(String(savedPricing.max_rate_per_km ?? 10000));
+          }
+          if (savedProfile.custom_base_fare != null) setBaseFare(String(savedProfile.custom_base_fare));
+          if (savedProfile.custom_rate_per_km != null) setRate(String(savedProfile.custom_rate_per_km));
+
+          const safeProfile = {
+            car_number: savedProfile.car_number || "",
+            role: savedProfile.role || "driver",
+            custom_base_fare: savedProfile.custom_base_fare ?? null,
+            custom_rate_per_km: savedProfile.custom_rate_per_km ?? null,
+            driver_name: savedProfile.driver_name || "",
+            phone: savedProfile.phone || "",
+            car_type: savedProfile.car_type || "",
+            car_model: savedProfile.car_model || "",
+            car_color: savedProfile.car_color || "",
+            license_number: savedProfile.license_number || "",
+            profile_photo_url: savedProfile.profile_photo_url || ""
+          };
+
+          await AsyncStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify({
+            userId: user.id,
+            email: user.email || "",
+            profile: safeProfile,
+            pricing: savedPricing
+          }));
+        } catch (syncError) {
+          console.log("Offline profile cache:", syncError.message);
+        }
+      } catch (e) {
+        console.log("Session restore:", e.message);
+
+        // Session refresh မအောင်မြင်ပါက ယခင် Login Cache ကို စမ်းသုံးမည်။
+        try {
+          const raw = await AsyncStorage.getItem(PROFILE_CACHE_KEY);
+          const offlineCache = raw ? JSON.parse(raw) : null;
+
+          if (alive && offlineCache?.userId && offlineCache?.email && offlineCache?.profile) {
+            const profile = offlineCache.profile;
+            const pricing = offlineCache.pricing || null;
+
+            setDriver(offlineCache.email);
+            setUserRole(profile.role || "driver");
+            setDriverName(profile.driver_name || "ယာဉ်မောင်း");
+            setCarNumber(profile.car_number || "");
+            setProfilePhone(profile.phone || "");
+            setCarType(profile.car_type || "");
+            setCarModel(profile.car_model || "");
+            setCarColor(profile.car_color || "");
+            setLicenseNumber(profile.license_number || "");
+            setProfilePhotoUrl(profile.profile_photo_url || "");
+
+            if (pricing) {
+              setBaseFare(String(pricing.base_fare ?? 5000));
+              setRate(String(pricing.rate_per_km ?? 1000));
+              setMinBaseFare(String(pricing.min_base_fare ?? 0));
+              setMaxBaseFare(String(pricing.max_base_fare ?? 50000));
+              setMinRate(String(pricing.min_rate_per_km ?? 0));
+              setMaxRate(String(pricing.max_rate_per_km ?? 10000));
+            }
+            if (profile.custom_base_fare != null) setBaseFare(String(profile.custom_base_fare));
+            if (profile.custom_rate_per_km != null) setRate(String(profile.custom_rate_per_km));
+
+            setLoggedIn(true);
+            setScreen("home");
+            console.log("Offline mode: restored cached driver after session error");
+          }
+        } catch (cacheError) {
+          console.log("Offline cache restore:", cacheError.message);
+        }
+      }
+    })();
+
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
     AsyncStorage.getItem("fast_taxi_offline_map_path")
       .then(async path => {
         if (!alive || !path) return;
-
         try {
           const savedMapFile = new File(path);
-
           if (savedMapFile.exists && (savedMapFile.size || 0) >= 700 * 1024 * 1024) {
             if (!alive) return;
             setOfflineMapPath(path);
@@ -276,171 +488,6 @@ export default function App() {
         }
       })
       .catch(error => console.warn("Offline Map restore:", error));
-    return () => { alive = false; };
-  }, []);
-
-  const [route, setRoute] = useState([]);
-  const [gpsStatus, setGpsStatus] = useState("GPS မစတင်ရသေးပါ");
-  const [activeTrip, setActiveTrip] = useState(false);
-  const [tripStarted, setTripStarted] = useState("");
-  const lastGpsPoint = useRef(null);
-  const lastGpsTimestamp = useRef(null);
-  const pendingDistanceKm = useRef(0);
-  const movingReadings = useRef(0);
-  const gpsPoorReadings = useRef(0);
-  const gpsGoodReadings = useRef(0);
-
-  useEffect(() => {
-    if (screen !== "home") setMapReady(false);
-  }, [screen]);
-
-
-  useEffect(() => {
-    if (!mapReady || !coords) return;
-    mapWebViewRef.current?.injectJavaScript(
-      `window.updateFastTaxiLocation(${coords.latitude}, ${coords.longitude}); window.updateFastTaxiRoute(${coords.latitude}, ${coords.longitude}); true;`
-    );
-  }, [coords, mapReady]);
-
-  useEffect(() => {
-    if (!mapReady || !route.length) return;
-    const replay = route.map(point =>
-      `window.updateFastTaxiRoute(${point.latitude}, ${point.longitude});`
-    ).join('');
-    mapWebViewRef.current?.injectJavaScript(replay + ' true;');
-  }, [route, mapReady]);
-
-  useEffect(() => {
-    if (!mapReady) return;
-    mapWebViewRef.current?.injectJavaScript(
-      `if (window.scheduleFastTaxiStops) { window.scheduleFastTaxiStops(${JSON.stringify(pickup)}, ${JSON.stringify(stops)}, ${JSON.stringify(destination)}, ${JSON.stringify(Number(rate) || 1000)}, ${JSON.stringify(Number(baseFare) || 5000)}); } true;`
-    );
-  }, [pickup, destination, stops, rate, baseFare, mapReady]);
-  useEffect(() => {
-    if (!mapReady) return;
-    mapWebViewRef.current?.injectJavaScript(
-      `if (window.setFastTaxiFollow) { window.setFastTaxiFollow(${activeTrip ? "true" : "false"}); } true;`
-    );
-  }, [activeTrip, mapReady]);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const raw = await AsyncStorage.getItem("fast_taxi_notification_settings");
-        if (!raw) return;
-        const saved = JSON.parse(raw);
-        if (typeof saved.notifyNewRide === "boolean") setNotifyNewRide(saved.notifyNewRide);
-        if (typeof saved.notifyPayment === "boolean") setNotifyPayment(saved.notifyPayment);
-        if (typeof saved.notifyAnnouncement === "boolean") setNotifyAnnouncement(saved.notifyAnnouncement);
-        if (typeof saved.notifySound === "boolean") setNotifySound(saved.notifySound);
-        if (typeof saved.notifyVibration === "boolean") setNotifyVibration(saved.notifyVibration);
-      } catch (e) {
-        console.log("Notification settings load:", e.message);
-      }
-    })();
-  }, []);
-
-  async function saveNotificationSettings() {
-    try {
-      if (Platform.OS === "android") {
-        await Notifications.setNotificationChannelAsync("default", {
-          name: "Fast Taxi",
-          importance: Notifications.AndroidImportance.MAX,
-          vibrationPattern: notifyVibration ? [0, 250, 250, 250] : [],
-          sound: notifySound ? "default" : null,
-        });
-      }
-
-      const permission = await Notifications.getPermissionsAsync();
-      let status = permission.status;
-
-      if (status !== "granted") {
-        const requested = await Notifications.requestPermissionsAsync();
-        status = requested.status;
-      }
-
-      await AsyncStorage.setItem("fast_taxi_notification_settings", JSON.stringify({
-        notifyNewRide, notifyPayment, notifyAnnouncement, notifySound, notifyVibration
-      }));
-
-      if (status === "granted") {
-        Alert.alert("သိမ်းပြီးပါပြီ", "အသိပေးချက် ဆက်တင်များ သိမ်းပြီးပါပြီ။ Notification ခွင့်ပြုချက် ရရှိထားပါသည်။");
-      } else {
-        Alert.alert("ဆက်တင် သိမ်းပြီးပါပြီ", "အသိပေးချက် ဆက်တင်များ သိမ်းပြီးပါပြီ။ ဖုန်း Settings ထဲတွင် Fast Taxi Notification ကို ခွင့်ပြုပေးပါ။");
-      }
-    } catch (e) {
-      Alert.alert("သိမ်းမရပါ", e.message || "အမှားတစ်ခု ဖြစ်ပွားပါသည်။");
-    }
-  }
-
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const raw = await AsyncStorage.getItem(STORE_KEY);
-        if (raw) {
-          const saved = JSON.parse(raw);
-          setHistory(saved.history || []);
-          setDriverName(saved.driverName || "ယာဉ်မောင်း");
-          setCarNumber(saved.carNumber && !["7J / 2291", "7J/2291"].includes(saved.carNumber.trim()) ? saved.carNumber : "");
-        }
-      } catch {}
-    })();
-  }, []);
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const { data, error } = await supabase.auth.getSession();
-        if (error) throw error;
-        const user = data.session?.user;
-        if (!user || !alive) return;
-
-        const { data: profile } = await supabase
-          .from("driver_profiles")
-          .select("car_number, role, custom_base_fare, custom_rate_per_km, driver_name, phone, nrc_number, address, car_type, car_model, car_color, license_number, profile_photo_url")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-        if (!alive) return;
-        setDriver(user.email || "");
-        setUserRole(profile?.role || "driver");
-        setDriverName(profile?.driver_name || user.user_metadata?.driver_name || "ယာဉ်မောင်း");
-        setCarNumber(profile?.car_number || user.user_metadata?.car_number || "");
-        setProfilePhone(profile?.phone || "");
-        setProfileNrc(profile?.nrc_number || "");
-        setProfileAddress(profile?.address || "");
-        setCarType(profile?.car_type || "");
-        setCarModel(profile?.car_model || "");
-        setCarColor(profile?.car_color || "");
-        setLicenseNumber(profile?.license_number || "");
-        setProfilePhotoUrl(profile?.profile_photo_url || "");
-
-        const { data: pricing } = await supabase
-          .from("taxi_pricing")
-          .select("base_fare, rate_per_km, min_base_fare, max_base_fare, min_rate_per_km, max_rate_per_km")
-          .order("id", { ascending: true })
-          .limit(1)
-          .maybeSingle();
-
-        if (!alive) return;
-        if (pricing) {
-          setBaseFare(String(pricing.base_fare));
-          setRate(String(pricing.rate_per_km));
-          setMinBaseFare(String(pricing.min_base_fare));
-          setMaxBaseFare(String(pricing.max_base_fare));
-          setMinRate(String(pricing.min_rate_per_km));
-          setMaxRate(String(pricing.max_rate_per_km));
-        }
-        if (profile?.custom_base_fare != null) setBaseFare(String(profile.custom_base_fare));
-        if (profile?.custom_rate_per_km != null) setRate(String(profile.custom_rate_per_km));
-        setLoggedIn(true);
-        setScreen("home");
-      } catch (e) {
-        console.log("Session restore:", e.message);
-      }
-    })();
     return () => { alive = false; };
   }, []);
 
@@ -1853,6 +1900,25 @@ async function saveDriverProfile() {
       setCarColor(profile?.car_color || "");
       setLicenseNumber(profile?.license_number || "");
       setProfilePhotoUrl(profile?.profile_photo_url || "");
+
+      await AsyncStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify({
+        userId: user.id,
+            email: user.email || "",
+        profile: {
+          car_number: profile?.car_number || savedCar,
+          role: profile?.role || savedRole,
+          custom_base_fare: profile?.custom_base_fare ?? null,
+          custom_rate_per_km: profile?.custom_rate_per_km ?? null,
+          driver_name: profile?.driver_name || driverName,
+          phone: profile?.phone || "",
+          car_type: profile?.car_type || "",
+          car_model: profile?.car_model || "",
+          car_color: profile?.car_color || "",
+          license_number: profile?.license_number || "",
+          profile_photo_url: profile?.profile_photo_url || ""
+        },
+        pricing: pricing || null
+      }));
       fastTaxiVibrate("success");
       setLoggedIn(true);
       setScreen("home");
@@ -2488,10 +2554,13 @@ async function saveDriverProfile() {
               Alert.alert("ထွက်မရပါ", error.message);
               return;
             }
+            await AsyncStorage.removeItem(PROFILE_CACHE_KEY);
             setLoggedIn(false);
             setUserRole("driver");
             setPassword("");
             setDriver("");
+            setDriverName("ယာဉ်မောင်း");
+            setCarNumber("");
           }}/>
         </Section>
         <Section title="Admin နှင့် အကူအညီ">
