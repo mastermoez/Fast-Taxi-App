@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, StyleSheet } from "react-native";
 import * as Location from "expo-location";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Asset } from "expo-asset";
 import { File, Directory, Paths } from "expo-file-system";
 import { Map, Camera, Marker, UserLocation } from "@maplibre/maplibre-react-native";
@@ -254,12 +255,54 @@ export default function NativeOfflineMap({
   }, [coords]);
 
   useEffect(() => {
-    if (!mapReady || !gpsCoordinate) return;
-    cameraRef.current?.easeTo({
-      center: gpsCoordinate,
-      duration: 700,
-    });
-  }, [gpsCoordinate, mapReady]);
+    if (!mapReady) return;
+
+    const coordinates = [
+      ...places.map(place => place.coordinate),
+      ...(gpsCoordinate ? [gpsCoordinate] : []),
+    ].filter(point =>
+      Array.isArray(point) &&
+      point.length === 2 &&
+      Number.isFinite(point[0]) &&
+      Number.isFinite(point[1])
+    );
+
+    if (coordinates.length === 0) return;
+
+    if (coordinates.length === 1) {
+      cameraRef.current?.easeTo({
+        center: coordinates[0],
+        zoom: 15,
+        duration: 700,
+      });
+      return;
+    }
+
+    const longitudes = coordinates.map(point => point[0]);
+    const latitudes = coordinates.map(point => point[1]);
+
+    const west = Math.min(...longitudes);
+    const east = Math.max(...longitudes);
+    const south = Math.min(...latitudes);
+    const north = Math.max(...latitudes);
+
+    if (east - west < 0.0001 && north - south < 0.0001) {
+      cameraRef.current?.easeTo({
+        center: [west, south],
+        zoom: 15,
+        duration: 700,
+      });
+      return;
+    }
+
+    cameraRef.current?.fitBounds(
+      [west, south, east, north],
+      {
+        padding: { top: 45, right: 35, bottom: 45, left: 35 },
+        duration: 700,
+      }
+    );
+  }, [places, gpsCoordinate, mapReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -276,6 +319,18 @@ export default function NativeOfflineMap({
       ];
 
       const resolved = [];
+      const cacheKey = "fast_taxi_geocode_cache_v1";
+      let coordinateCache = {};
+
+      try {
+        coordinateCache = JSON.parse(
+          (await AsyncStorage.getItem(cacheKey)) || "{}"
+        );
+      } catch (error) {
+        console.warn("Fast Taxi coordinate cache read:", error);
+      }
+
+      let cacheChanged = false;
 
       for (const entry of entries) {
         const name = String(entry.name || "").trim();
@@ -291,16 +346,44 @@ export default function NativeOfflineMap({
           continue;
         }
 
+        const normalizedName = name.toLowerCase();
+        const cached = coordinateCache[normalizedName];
+
+        if (
+          Array.isArray(cached) &&
+          cached.length === 2 &&
+          Number.isFinite(cached[0]) &&
+          Number.isFinite(cached[1])
+        ) {
+          resolved.push({ ...entry, coordinate: cached });
+          continue;
+        }
+
         try {
           const result = await Location.geocodeAsync(name);
           if (result?.length) {
-            resolved.push({
-              ...entry,
-              coordinate: [result[0].longitude, result[0].latitude],
-            });
+            const coordinate = [
+              result[0].longitude,
+              result[0].latitude,
+            ];
+
+            resolved.push({ ...entry, coordinate });
+            coordinateCache[normalizedName] = coordinate;
+            cacheChanged = true;
           }
         } catch (error) {
           console.warn("Fast Taxi geocoding:", name, error);
+        }
+      }
+
+      if (cacheChanged) {
+        try {
+          await AsyncStorage.setItem(
+            cacheKey,
+            JSON.stringify(coordinateCache)
+          );
+        } catch (error) {
+          console.warn("Fast Taxi coordinate cache save:", error);
         }
       }
 
@@ -320,6 +403,7 @@ export default function NativeOfflineMap({
     <View style={styles.container}>
       <Map
         style={styles.map}
+        androidView="texture"
         mapStyle={mapStyle}
         logo
         attribution

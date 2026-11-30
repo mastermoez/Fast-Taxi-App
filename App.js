@@ -1110,44 +1110,47 @@ loadFastTaxiScript([
       throw new Error("မြေပုံကို အရင်ဖွင့်ပြီး ပြသထားပါ။");
     }
 
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (receiptMapReadyRef.current) {
-          receiptMapReadyRef.current = null;
-          reject(new Error("Map pin ပြင်ဆင်မှု အချိန်ကျော်သွားပါသည်။"));
-        }
-      }, 30000);
+    if (!showNativeMapTest) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (receiptMapReadyRef.current) {
+            receiptMapReadyRef.current = null;
+            reject(new Error("Map pin ပြင်ဆင်မှု အချိန်ကျော်သွားပါသည်။"));
+          }
+        }, 30000);
 
-      receiptMapReadyRef.current = {
-        resolve: () => { clearTimeout(timer); resolve(); },
-        reject: error => { clearTimeout(timer); reject(error); }
-      };
+        receiptMapReadyRef.current = {
+          resolve: () => { clearTimeout(timer); resolve(); },
+          reject: error => { clearTimeout(timer); reject(error); }
+        };
 
-      mapWebViewRef.current?.injectJavaScript(
-        `if (window.setFastTaxiFollow) window.setFastTaxiFollow(false);
-         if (window.prepareFastTaxiReceipt) {
-           window.prepareFastTaxiReceipt(
-             ${JSON.stringify(pickup)},
-             ${JSON.stringify(stops)},
-             ${JSON.stringify(destination)},
-             ${JSON.stringify(Number(rate) || 1000)},
-             ${JSON.stringify(Number(baseFare) || 5000)}
-           );
-         } else {
-           window.ReactNativeWebView.postMessage(JSON.stringify({
-             type: 'RECEIPT_MAP_ERROR', message: 'Map preparation function မတွေ့ပါ'
-           }));
-         }
-         true;`
-      );
-    });
+        mapWebViewRef.current?.injectJavaScript(
+          `if (window.setFastTaxiFollow) window.setFastTaxiFollow(false);
+           if (window.prepareFastTaxiReceipt) {
+             window.prepareFastTaxiReceipt(
+               ${JSON.stringify(pickup)},
+               ${JSON.stringify(stops)},
+               ${JSON.stringify(destination)},
+               ${JSON.stringify(Number(rate) || 1000)},
+               ${JSON.stringify(Number(baseFare) || 5000)}
+             );
+           } else {
+             window.ReactNativeWebView.postMessage(JSON.stringify({
+               type: 'RECEIPT_MAP_ERROR', message: 'Map preparation function မတွေ့ပါ'
+             }));
+           }
+           true;`
+        );
+      });
+    }
 
     await new Promise(resolve => setTimeout(resolve, 500));
 
     const tempUri = await captureRef(mapCaptureRef, {
       format: "jpg",
       quality: 0.9,
-      result: "tmpfile"
+      result: "tmpfile",
+      handleGLSurfaceViewOnAndroid: true
     });
 
     const folder = new Directory(Paths.document, "FastTaxiReceipts");
@@ -2061,7 +2064,11 @@ async function saveDriverProfile() {
         </Section>
         <Section title="LIVE NAVIGATION · GPS MAP">
           <Pressable
-            onPress={() => setShowNativeMapTest(value => !value)}
+            onPress={() => {
+              setMapReady(false);
+              setMapLoadError(false);
+              setShowNativeMapTest(value => !value);
+            }}
             style={{ backgroundColor: "#26364D", padding: 12, marginBottom: 10, borderRadius: 10 }}
           >
             <Text style={{ color: "#F5C400", textAlign: "center", fontWeight: "bold" }}>
@@ -2100,8 +2107,16 @@ async function saveDriverProfile() {
               stops={stops}
               destination={destination}
               activeTrip={activeTrip}
-              onMapReady={() => console.log("Fast Taxi Native Map Ready")}
-              onMapError={() => console.warn("Fast Taxi Native Map Load Error")}
+              onMapReady={() => {
+                setMapReady(true);
+                setMapLoadError(false);
+                console.log("Fast Taxi Native Map Ready");
+              }}
+              onMapError={() => {
+                setMapReady(false);
+                setMapLoadError(true);
+                console.warn("Fast Taxi Native Map Load Error");
+              }}
             />
           ) : (
           <WebView
